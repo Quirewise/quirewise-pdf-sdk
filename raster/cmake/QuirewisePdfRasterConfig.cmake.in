@@ -1,0 +1,14 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(QuirewiseTypes CONFIG)
+find_dependency(QuirewiseCore CONFIG)
+find_dependency(QuirewiseJpeg CONFIG)
+find_dependency(QuirewiseJp2 CONFIG)
+find_dependency(QuirewisePdf CONFIG)
+find_dependency(QuirewisePdfView CONFIG)
+find_dependency(QuirewisePdfRender CONFIG)
+
+include("${CMAKE_CURRENT_LIST_DIR}/QuirewisePdfRasterTargets.cmake")
+
+check_required_components(QuirewisePdfRaster)
