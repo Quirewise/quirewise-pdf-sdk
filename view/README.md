@@ -31,8 +31,9 @@ target_link_libraries(app PRIVATE Quirewise::PdfView)
 
 ## 状态
 
-M0 骨架：句柄、page_info、加密三态、错误与预算字段。显示列表、blob/字体描述、
-outline/link、字符 quad/line_id 在后续里程碑加入。
+已完成（0.60.0）：句柄、page_info、加密三态与 unlock、outline/link/PageLabels、
+图像 blob 与字体程序、文本 run + 字符 quad、句柄预算与原子引用计数。
+渲染与光栅在 ender/、aster/ 子目录，见仓库根 README。
 
 ## 线程与预算契约（R8 / R9）
 

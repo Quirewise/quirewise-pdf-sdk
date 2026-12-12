@@ -37,8 +37,8 @@ target_link_libraries(app PRIVATE Quirewise::PdfRender)
 
 ## 状态
 
-v1 原型：用于验证显示列表结构与内容流解释管线；R2（RGBA 输出）仍待应用层确认
-归属 M0 还是 M1。
+已完成（0.60.0）：显示列表 v20 / render ABI 22，覆盖路径、文本、图像、渐变、
+网格、图案、注释外观与透明组；R2（RGBA 输出）由 aster/ 子目录交付。
 
 ## 内联图像
 
