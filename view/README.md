@@ -1,6 +1,6 @@
 # quirewise-pdf-view
 
-应用层 PDF 句柄层（M0 骨架）。它不做渲染，只把 **quirewise-pdf** 的解析结果变成
+应用层 PDF 句柄层。它不做渲染，只把 **quirewise-pdf** 的解析结果变成
 一个可持有、可解锁、可查询的稳定句柄：
 
 - `QwPdfViewDoc`：打开（内存/文件）、关闭、错误契约；
@@ -23,7 +23,7 @@ quirewise-types ← quirewise-core ← quirewise-pdf ← quirewise-pdf-view
 ## 构建
 
 ```cmake
-add_subdirectory(quirewise-pdf-view)
+add_subdirectory(quirewise-pdf-sdk)
 target_link_libraries(app PRIVATE Quirewise::PdfView)
 ```
 
@@ -33,7 +33,7 @@ target_link_libraries(app PRIVATE Quirewise::PdfView)
 
 已完成（0.60.0）：句柄、page_info、加密三态与 unlock、outline/link/PageLabels、
 图像 blob 与字体程序、文本 run + 字符 quad、句柄预算与原子引用计数。
-渲染与光栅在 ender/、aster/ 子目录，见仓库根 README。
+渲染与光栅在 `render/`、`raster/` 子目录，见仓库根 README。
 
 ## 线程与预算契约（R8 / R9）
 
