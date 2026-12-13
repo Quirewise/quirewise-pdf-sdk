@@ -128,4 +128,22 @@ if(BUILD_TESTING)
         COMMAND quirewise_pdf_view_fuzz_smoke)
     set_tests_properties(quirewise_pdf_view_fuzz_smoke PROPERTIES
         ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    # Isolated-process handle/fd regression: 1,000 open/close cycles must not
+    # grow the handle count. Run as its own process so the count is clean.
+    add_executable(quirewise_pdf_view_leak_test tests/pdf_view_leak_test.c)
+    target_compile_features(quirewise_pdf_view_leak_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_view_leak_test PRIVATE Quirewise::PdfView)
+    if(WIN32)
+        target_link_libraries(quirewise_pdf_view_leak_test PRIVATE psapi)
+    endif()
+    if(MSVC)
+        target_compile_options(quirewise_pdf_view_leak_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_view_leak_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_view_leak_test
+        COMMAND quirewise_pdf_view_leak_test)
+    set_tests_properties(quirewise_pdf_view_leak_test PROPERTIES
+        ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
 endif()
