@@ -1019,6 +1019,41 @@ static void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
         if (top < 0) top = 0;
         if (right > ctx->width) right = ctx->width;
         if (bottom > ctx->height) bottom = ctx->height;
+        /* Common scan: axis-aligned opaque JPEG with no compositing.
+         * Use the same inverse transform and pixel centers as the general
+         * path, but compute horizontal sample offsets only once. */
+        if (decoded && ax > 0.0 && by < 0.0 && bx == 0.0 && ay == 0.0 &&
+            ctx->fill_alpha == 1.0 && !ctx->clip && !ctx->mask &&
+            !entry->mask && !entry->has_decode &&
+            ctx->blend_mode == QW_PDF_BLEND_NORMAL &&
+            right > left && bottom > top) {
+            size_t *columns = malloc((size_t)(right - left) * sizeof(*columns));
+            if (columns != NULL) {
+                for (x = left; x < right; ++x) {
+                    double s = by * ((double)x + 0.5 - ex) / det;
+                    columns[x - left] = s < 0.0 || s >= 1.0
+                        ? (size_t)-1 : (size_t)(s * (double)sample_width) * 3u;
+                }
+                for (y = top; y < bottom; ++y) {
+                    double t = ax * ((double)y + 0.5 - ey) / det;
+                    const uint8_t *src;
+                    uint8_t *dst;
+                    if (t < 0.0 || t >= 1.0) continue;
+                    src = samples + (sample_height - 1u - (size_t)(t * (double)sample_height))
+                                      * sample_width * 3u;
+                    dst = ctx->pixels + ((size_t)y * (size_t)ctx->width + (size_t)left) * 4u;
+                    for (x = left; x < right; ++x, dst += 4) {
+                        size_t col = columns[x - left];
+                        if (col == (size_t)-1) continue;
+                        memcpy(dst, src + col, 3u);
+                        dst[3] = 255u;
+                    }
+                }
+                free(columns);
+                qwjpeg_free(decoded_pixels);
+                return;
+            }
+        }
         for (y = top; y < bottom; ++y) {
             for (x = left; x < right; ++x) {
                 double dx = (double)x + 0.5 - ex;
