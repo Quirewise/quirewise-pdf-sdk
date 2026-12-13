@@ -247,6 +247,11 @@ static void test_jpeg_image(void) {
         }
     }
     CHECK(colored > 100u, "jpeg pixels are drawn");
+    if (image.width > 0 && image.height > 0) {
+        const uint8_t *top = pixel_at(&image, 0, 0);
+        const uint8_t *bottom = pixel_at(&image, 0, image.height - 1);
+        CHECK(top[2] > 200 && bottom[2] < 60, "JPEG scanlines run top to bottom");
+    }
     qw_pdf_raster_image_free(&image);
     qw_pdf_view_close(doc);
 }

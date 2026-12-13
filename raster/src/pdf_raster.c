@@ -1038,7 +1038,9 @@ static void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
                 if (column >= sample_width) column = sample_width - 1u;
                 if (row >= sample_height) row = sample_height - 1u;
                 if (entry->flip_x) column = sample_width - 1u - column;
-                if (entry->flip_y) row = sample_height - 1u - row;
+                /* JPEG scanlines start at the top of the image. The inverse
+                 * CTM already maps reflected placements into PDF unit space. */
+                if (decoded || entry->flip_y) row = sample_height - 1u - row;
                 offset = (row * sample_width + column) * components;
                 sample = samples + offset;
                 if (components == 1u) {
@@ -1087,6 +1089,7 @@ static void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
                         if (mask_row >= entry->mask_height) {
                             mask_row = entry->mask_height - 1u;
                         }
+                        if (decoded) mask_row = entry->mask_height - 1u - mask_row;
                         coverage = coverage *
                                    (int)entry->mask[mask_row *
                                                         entry->mask_width +
