@@ -37,6 +37,142 @@ static QwPdfViewDoc *open_fixture(const char *name) {
     return doc;
 }
 
+/*
+ * Writes a one-page coordinate PDF: CropBox [20 30 220 330] (non-zero origin),
+ * five asymmetric colour blocks in user space and /Rotate = rotation. Returns
+ * the path in a static buffer, or NULL.
+ */
+static char *write_coordinate_pdf(int rotation) {
+    static const char *content =
+        "1 0 0 rg 30 40 60 80 re f\n"
+        "0.2 0.7 0.2 rg 150 240 60 80 re f\n"
+        "0 0 1 rg 20 200 50 130 re f\n"
+        "0 0 0 rg 100 30 40 60 re f\n"
+        "1 0.85 0 rg 100 150 120 30 re f\n";
+    static char path[512];
+    char objects[4][1024];
+    const char *dir = getenv("QW_PDF_RASTER_TMP_DIR");
+    FILE *file;
+    long offsets[4];
+    long xref;
+    size_t i;
+
+    if (dir == NULL) dir = getenv("TEMP");
+    if (dir == NULL) dir = ".";
+    snprintf(path, sizeof(path), "%s/qw-raster-coords-%d.pdf", dir, rotation);
+    snprintf(objects[0], sizeof(objects[0]),
+             "<< /Type /Catalog /Pages 2 0 R >>");
+    snprintf(objects[1], sizeof(objects[1]),
+             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    snprintf(objects[2], sizeof(objects[2]),
+             "<< /Type /Page /Parent 2 0 R /MediaBox [20 30 220 330] "
+             "/CropBox [20 30 220 330] /Rotate %d /Contents 4 0 R "
+             "/Resources << >> >>",
+             rotation);
+    snprintf(objects[3], sizeof(objects[3]),
+             "<< /Length %u >>\nstream\n%s\nendstream",
+             (unsigned)strlen(content), content);
+
+    file = fopen(path, "wb");
+    if (file == NULL) return NULL;
+    fputs("%PDF-1.4\n", file);
+    for (i = 0u; i < 4u; ++i) {
+        offsets[i] = ftell(file);
+        fprintf(file, "%u 0 obj\n%s\nendobj\n", (unsigned)(i + 1u), objects[i]);
+    }
+    xref = ftell(file);
+    fputs("xref\n0 5\n0000000000 65535 f \n", file);
+    for (i = 0u; i < 4u; ++i) {
+        fprintf(file, "%010ld 00000 n \n", offsets[i]);
+    }
+    fprintf(file, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%ld\n%%%%EOF\n",
+            xref);
+    fclose(file);
+    return path;
+}
+
+/*
+ * Display space is the rotated CropBox with a lower-left origin and y up; this
+ * is the mapping the Engine shim applies for qwv_raster_page_ex(). The raster
+ * entry point itself only accepts unrotated user-space viewports.
+ */
+static void display_rect_to_viewport(const QwPdfViewPageInfo *info, double x0,
+                                     double y0, double x1, double y1,
+                                     QwPdfRasterOptions *options) {
+    const QwPdfViewBox *box = &info->crop_box;
+    double ux0;
+    double uy0;
+    double ux1;
+    double uy1;
+
+    if (info->rotation == 90) {
+        ux0 = box->x1 - y1;
+        ux1 = box->x1 - y0;
+        uy0 = box->y0 + x0;
+        uy1 = box->y0 + x1;
+    } else if (info->rotation == 180) {
+        ux0 = box->x1 - x1;
+        ux1 = box->x1 - x0;
+        uy0 = box->y1 - y1;
+        uy1 = box->y1 - y0;
+    } else if (info->rotation == 270) {
+        ux0 = box->x0 + y0;
+        ux1 = box->x0 + y1;
+        uy0 = box->y1 - x1;
+        uy1 = box->y1 - x0;
+    } else {
+        ux0 = box->x0 + x0;
+        ux1 = box->x0 + x1;
+        uy0 = box->y0 + y0;
+        uy1 = box->y0 + y1;
+    }
+    options->has_viewport = 1;
+    options->viewport_x0 = ux0;
+    options->viewport_y0 = uy0;
+    options->viewport_x1 = ux1;
+    options->viewport_y1 = uy1;
+}
+
+static QwStatus render_display_region(QwPdfViewDoc *doc,
+                                      const QwPdfViewPageInfo *info, double x,
+                                      double y, double width, double height,
+                                      double scale, size_t max_pixels,
+                                      int allow_truncated,
+                                      QwPdfRasterImage *image) {
+    QwPdfRasterOptions options;
+
+    qw_pdf_raster_options_init(&options);
+    options.scale = scale;
+    options.max_pixels = max_pixels;
+    options.allow_truncated = allow_truncated;
+    display_rect_to_viewport(info, x, y, x + width, y + height, &options);
+    return qw_pdf_raster_page(doc, 0u, &options, image);
+}
+
+/* Exact byte comparison of a region against the same-position crop of a full
+ * page render. */
+static int region_equals_crop(const QwPdfRasterImage *region,
+                              const QwPdfRasterImage *full, int left, int top) {
+    int row;
+
+    if (left < 0 || top < 0 || left + region->width > full->width ||
+        top + region->height > full->height) {
+        return 0;
+    }
+    for (row = 0; row < region->height; ++row) {
+        const uint8_t *a =
+            region->pixels + (size_t)row * (size_t)region->width * 4u;
+        const uint8_t *b = full->pixels +
+                           ((size_t)(top + row) * (size_t)full->width +
+                            (size_t)left) *
+                               4u;
+        if (memcmp(a, b, (size_t)region->width * 4u) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static const uint8_t *pixel_at(const QwPdfRasterImage *image, int x, int y) {
     return image->pixels + ((size_t)y * (size_t)image->width + (size_t)x) * 4u;
 }
@@ -1665,6 +1801,142 @@ static void test_icc_mba_acurve(void) {
     qw_pdf_view_close(doc);
 }
 
+/*
+ * Region invariant: a display-space region must return the same pixels as the
+ * same-position crop of a full-page render. Covers a non-zero CropBox origin,
+ * /Rotate 0/90/180/270, fractional scale, page edges (full quadrants touch
+ * them), tiling and an insufficient pixel budget.
+ */
+static void test_region_invariant(void) {
+    static const int rotations[4] = {0, 90, 180, 270};
+    int r;
+
+    for (r = 0; r < 4; ++r) {
+        const int rotation = rotations[r];
+        char label[128];
+        char *path = write_coordinate_pdf(rotation);
+        QwPdfViewDoc *doc = NULL;
+        QwPdfViewPageInfo info;
+        QwPdfRasterOptions options;
+        QwPdfRasterImage full;
+        double width;
+        double height;
+        const double scale = 2.0;
+        double qx;
+        double qy;
+        int quadrants = 0;
+
+        CHECK(path != NULL, "coordinate fixture is written");
+        if (path == NULL) continue;
+        CHECK(qw_pdf_view_open_file(path, NULL, &doc, NULL) == QW_STATUS_OK,
+              "coordinate fixture opens");
+        if (doc == NULL) {
+            remove(path);
+            continue;
+        }
+
+        memset(&info, 0, sizeof(info));
+        CHECK(qw_pdf_view_page_info(doc, 0u, &info) == QW_STATUS_OK,
+              "coordinate page info");
+        CHECK(info.rotation == rotation, "coordinate /Rotate is normalized");
+        CHECK(info.crop_box.x0 == 20.0 && info.crop_box.y0 == 30.0,
+              "coordinate CropBox origin is non-zero");
+        width = info.width;
+        height = info.height;
+        CHECK(width == (rotation == 90 || rotation == 270 ? 300.0 : 200.0),
+              "rotated display width");
+        CHECK(height == (rotation == 90 || rotation == 270 ? 200.0 : 300.0),
+              "rotated display height");
+
+        memset(&full, 0, sizeof(full));
+        qw_pdf_raster_options_init(&options);
+        options.scale = scale;
+        CHECK(qw_pdf_raster_page(doc, 0u, &options, &full) == QW_STATUS_OK,
+              "coordinate full page rasterizes");
+        CHECK(full.width == (int)(width * scale), "full display width");
+        CHECK(full.height == (int)(height * scale), "full display height");
+
+        /* Four display-space quadrants: each equals its crop of the full
+         * render and, together, the four crops partition the page. */
+        for (qy = 0.0; qy < height; qy += height / 2.0) {
+            for (qx = 0.0; qx < width; qx += width / 2.0) {
+                QwPdfRasterImage region;
+                int left = (int)(qx * scale);
+                int top = (int)((height - qy - height / 2.0) * scale);
+                QwStatus status;
+
+                memset(&region, 0, sizeof(region));
+                status = render_display_region(doc, &info, qx, qy,
+                                               width / 2.0, height / 2.0,
+                                               scale, 0u, 0, &region);
+                snprintf(label, sizeof(label),
+                         "rot%d quadrant %.0f,%.0f rasterizes", rotation, qx,
+                         qy);
+                CHECK(status == QW_STATUS_OK, label);
+                if (status == QW_STATUS_OK) {
+                    CHECK(region.width == (int)(width / 2.0 * scale),
+                          "quadrant width");
+                    CHECK(region.height == (int)(height / 2.0 * scale),
+                          "quadrant height");
+                    CHECK(region_equals_crop(&region, &full, left, top),
+                          "quadrant equals the same crop of the full page");
+                    ++quadrants;
+                    qw_pdf_raster_image_free(&region);
+                }
+            }
+        }
+        CHECK(quadrants == 4, "four quadrants tile the page");
+
+        if (rotation == 0) {
+            /* Fractional scale keeps the crop offsets integral: a 40/60/120/90
+             * pt rect at 1.5 px/pt lands on column 60, row 225. */
+            QwPdfRasterImage fractional;
+            QwPdfRasterImage region;
+            const double fs = 1.5;
+
+            memset(&fractional, 0, sizeof(fractional));
+            qw_pdf_raster_options_init(&options);
+            options.scale = fs;
+            CHECK(qw_pdf_raster_page(doc, 0u, &options, &fractional) ==
+                      QW_STATUS_OK,
+                  "fractional full page rasterizes");
+            memset(&region, 0, sizeof(region));
+            CHECK(render_display_region(doc, &info, 40.0, 60.0, 120.0, 90.0,
+                                        fs, 0u, 0, &region) == QW_STATUS_OK,
+                  "fractional region rasterizes");
+            CHECK(region.width == 180 && region.height == 135,
+                  "fractional region dimensions");
+            CHECK(region_equals_crop(&region, &fractional, 60, 225),
+                  "fractional region equals the full-page crop");
+            qw_pdf_raster_image_free(&region);
+            qw_pdf_raster_image_free(&fractional);
+        }
+
+        {
+            /* Insufficient budget: keep the top rows and report truncation. */
+            QwPdfRasterImage region;
+            int top = (int)((height - height / 2.0) * scale);
+
+            memset(&region, 0, sizeof(region));
+            CHECK(render_display_region(doc, &info, 0.0, 0.0, width / 2.0,
+                                        height / 2.0, scale, 100u, 1,
+                                        &region) == QW_STATUS_OK,
+                  "truncated region returns an image");
+            CHECK(region.truncated == 1, "region reports truncation");
+            CHECK(region.width == (int)(width / 2.0 * scale) &&
+                      region.height >= 1,
+                  "truncated region keeps its width");
+            CHECK(region_equals_crop(&region, &full, 0, top),
+                  "truncated region matches the top of the full page");
+            qw_pdf_raster_image_free(&region);
+        }
+
+        qw_pdf_raster_image_free(&full);
+        qw_pdf_view_close(doc);
+        remove(path);
+    }
+}
+
 int main(void) {
     test_options();
     test_fill_rect();
@@ -1680,6 +1952,7 @@ int main(void) {
     test_jp2_image();
     test_stroke();
     test_viewport_and_truncation();
+    test_region_invariant();
     test_alpha();
     test_blend_mode();
     test_text();
