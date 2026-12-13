@@ -626,7 +626,8 @@ QW_API QwStatus qw_pdf_view_open_memory(const void *data, size_t size,
                                         QwPdfViewDoc **out_doc,
                                         QwError *error);
 
-/* Opens a PDF from a UTF-8 path. Same contract as open_memory. */
+/* Opens a PDF from a UTF-8 path. The file is closed before returning, even
+ * on error. A successful handle owns a snapshot as in open_memory. */
 QW_API QwStatus qw_pdf_view_open_file(const char *utf8_path,
                                       const QwPdfViewOptions *options,
                                       QwPdfViewDoc **out_doc, QwError *error);
@@ -652,6 +653,11 @@ QW_API const QwError *qw_pdf_view_last_error(const QwPdfViewDoc *doc);
 
 /* Number of pages, or 0 when the page tree could not be indexed. */
 QW_API size_t qw_pdf_view_page_count(const QwPdfViewDoc *doc);
+
+/* Repair actions recorded during open or the last successful unlock.
+ * This counts actions (e.g. one xref rebuild), not recovered objects.
+ * Returns zero for NULL, a clean document, or the default repair level 0. */
+QW_API size_t qw_pdf_view_repair_count(const QwPdfViewDoc *doc);
 
 /* Current encryption state. */
 QW_API QwPdfViewLockState qw_pdf_view_lock_state(const QwPdfViewDoc *doc);

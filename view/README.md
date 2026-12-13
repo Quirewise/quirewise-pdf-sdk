@@ -4,6 +4,10 @@
 一个可持有、可解锁、可查询的稳定句柄：
 
 - `QwPdfViewDoc`：打开（内存/文件）、关闭、错误契约；
+- `qw_pdf_view_open_file()` 在返回前关闭输入文件，后续操作使用内存快照。
+- `qw_pdf_view_repair_count(doc)` 返回打开或最近一次成功解锁时记录的修复动作数。
+  默认关闭修复。设置 `options.repair_level = QW_REPAIR_R1` 可尝试重建交叉引用表。
+  即使恢复多个对象，重建一次也只计一次。文档无修复或句柄为空时返回 0。
 - `QwPdfViewPageInfo`：MediaBox / CropBox / Rotate / UserUnit，旋转后的
   width/height（点）；
 - 加密三态：`UNLOCKED` / `LOCKED` / `WRONG_PASSWORD`，`qw_pdf_view_unlock()`
@@ -31,7 +35,7 @@ target_link_libraries(app PRIVATE Quirewise::PdfView)
 
 ## 状态
 
-已完成（0.60.0）：句柄、page_info、加密三态与 unlock、outline/link/PageLabels、
+已完成（0.61.0）：句柄、修复计数、page_info、加密三态与 unlock、outline/link/PageLabels、
 图像 blob 与字体程序、文本 run + 字符 quad、句柄预算与原子引用计数。
 渲染与光栅在 `render/`、`raster/` 子目录，见仓库根 README。
 

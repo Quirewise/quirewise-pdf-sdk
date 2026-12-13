@@ -27,6 +27,7 @@ struct QwPdfViewDoc {
     QwError error;
     QwLimits limits;
     int repair_level;
+    size_t repair_count;
     atomic_int refcount;
     atomic_size_t allocated; /* bytes outstanding in caller-owned snapshots */
 };
@@ -34,13 +35,28 @@ struct QwPdfViewDoc {
 static QwStatus qw_pdf_view_parse(QwPdfViewDoc *doc, const char *password) {
     QwSource source;
     QwPdfDocument *document = NULL;
+    QwReport *report = NULL;
     QwStatus status;
 
     if (qw_source_memory(doc->bytes, doc->size, &source) != QW_STATUS_OK) {
         return QW_STATUS_ERR_OUT_OF_MEMORY;
     }
+    if (doc->repair_level > QW_REPAIR_NONE) {
+        report = qw_report_create();
+        if (report == NULL) {
+            qw_source_close(&source);
+            return QW_STATUS_ERR_OUT_OF_MEMORY;
+        }
+    }
     status = qw_pdf_open_ex(&source, &doc->limits, doc->repair_level,
-                           password, 1, doc->arena, &document, NULL);
+                            password, 1, doc->arena, &document, report);
+    qw_source_close(&source);
+    if (status == QW_STATUS_OK && report != NULL) {
+        /* The parser borrows the report. Keep only the opening snapshot. */
+        doc->repair_count = qw_report_repair_action_count(report);
+        document->report = NULL;
+    }
+    qw_report_destroy(report);
     if (status != QW_STATUS_OK) {
         return status;
     }
@@ -82,6 +98,7 @@ static void qw_pdf_view_destroy(QwPdfViewDoc *doc) {
         return;
     }
     if (doc->arena != NULL) {
+        qw_pdf_close(doc->document);
         qw_arena_destroy(doc->arena);
     }
     free(doc);
@@ -217,6 +234,7 @@ QwStatus qw_pdf_view_open_file(const char *utf8_path,
         }
         status = qw_source_read_all(&source, &buffer, &limits, &read_error);
     }
+    qw_source_close(&source);
     if (status != QW_STATUS_OK) {
         qw_buffer_free(&buffer);
         if (error != NULL) {
@@ -232,6 +250,10 @@ QwStatus qw_pdf_view_open_file(const char *utf8_path,
 
 void qw_pdf_view_close(QwPdfViewDoc *doc) {
     qw_pdf_view_release(doc);
+}
+
+size_t qw_pdf_view_repair_count(const QwPdfViewDoc *doc) {
+    return doc != NULL ? doc->repair_count : 0u;
 }
 
 const QwError *qw_pdf_view_last_error(const QwPdfViewDoc *doc) {
@@ -291,10 +313,12 @@ QwStatus qw_pdf_view_unlock(QwPdfViewDoc *doc, const char *password,
     attempt.repair_level = doc->repair_level;
     status = qw_pdf_view_parse(&attempt, password);
     if (status == QW_STATUS_OK && attempt.lock == QW_PDF_VIEW_UNLOCKED) {
+        qw_pdf_close(doc->document);
         qw_arena_destroy(doc->arena);
         doc->arena = arena;
         doc->bytes = bytes;
         doc->document = attempt.document;
+        doc->repair_count = attempt.repair_count;
         doc->lock = QW_PDF_VIEW_UNLOCKED;
         qw_error_clear(&doc->error);
         if (error != NULL) {
@@ -302,6 +326,7 @@ QwStatus qw_pdf_view_unlock(QwPdfViewDoc *doc, const char *password,
         }
         return QW_STATUS_OK;
     }
+    qw_pdf_close(attempt.document);
     qw_arena_destroy(arena);
     if (status != QW_STATUS_OK) {
         qw_pdf_view_record_error(doc, status, "pdf/unlock_failed",

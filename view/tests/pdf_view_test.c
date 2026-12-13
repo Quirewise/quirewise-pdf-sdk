@@ -6,6 +6,7 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+#include <unistd.h>
 #endif
 
 #include "quirewise/pdf_view/pdf_view.h"
@@ -154,6 +155,91 @@ static void test_encryption(void) {
     check(info.width == 595.0 && info.height == 842.0, "encrypted page size");
     check(qw_pdf_view_unlock(doc, NULL, &error) == QW_STATUS_OK,
           "unlock is idempotent when already open");
+    qw_pdf_view_close(doc);
+}
+
+static void test_file_release(uint64_t max_bytes, QwStatus expected) {
+    char fixture[1024];
+    QwPdfViewOptions options;
+    QwPdfViewDoc *doc = NULL;
+    qw_pdf_view_options_init(&options);
+    options.limits.max_bytes = max_bytes;
+    snprintf(fixture, sizeof(fixture), "%s/cropbox.pdf", data_dir());
+#if defined(_WIN32)
+    /* Deletion fails if the CRT still holds the file. Use a temporary copy. */
+    char path[MAX_PATH];
+    if (!GetTempFileNameA(".", "qwv", 0, path)) {
+        check(0, "create temporary PDF");
+        return;
+    }
+    if (expected != QW_STATUS_ERR_INVALID_ARGUMENT &&
+        !CopyFileA(fixture, path, FALSE)) {
+        DeleteFileA(path);
+        check(0, "copy temporary PDF");
+        return;
+    }
+#else
+    /* POSIX permits unlinking open files. Probe the lowest available fd. */
+    const char *path = expected == QW_STATUS_ERR_INVALID_ARGUMENT
+                           ? "/dev/null" : fixture;
+    int before = dup(STDERR_FILENO);
+    check(before >= 0, "probe file descriptor");
+    if (before < 0) return;
+    close(before);
+#endif
+    check(qw_pdf_view_open_file(path, &options, &doc, NULL) == expected,
+          "file open status matches the input and byte limit");
+#if defined(_WIN32)
+    check(DeleteFileA(path), "temporary PDF can be deleted immediately");
+#else
+    int after = dup(STDERR_FILENO);
+    check(after == before, "open_file releases the file descriptor");
+    if (after >= 0) close(after);
+#endif
+    if (expected == QW_STATUS_OK)
+        check(qw_pdf_view_page_count(doc) == 1u, "snapshot remains usable");
+    qw_pdf_view_close(doc);
+}
+
+static void test_repair_count(void) {
+    /* A valid catalog and page tree with no xref or trailer. */
+    static const char broken[] =
+        "%PDF-1.4\n"
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 30] >>\n"
+        "endobj\n%%EOF\n";
+    char path[1024];
+    QwPdfViewOptions options;
+    QwPdfViewDoc *doc = NULL;
+    check(qw_pdf_view_repair_count(NULL) == 0u, "null repair count");
+    check(qw_pdf_view_open_memory(broken, sizeof(broken) - 1u, NULL, &doc,
+                                  NULL) == QW_STATUS_ERR_FORMAT,
+          "repair stays opt-in");
+    qw_pdf_view_close(doc);
+    qw_pdf_view_options_init(&options);
+    options.repair_level = QW_REPAIR_R1;
+    snprintf(path, sizeof(path), "%s/cropbox.pdf", data_dir());
+    check(qw_pdf_view_open_file(path, &options, &doc, NULL) == QW_STATUS_OK,
+          "clean file opens with repair enabled");
+    check(qw_pdf_view_repair_count(doc) == 0u, "clean file needs no repairs");
+    qw_pdf_view_close(doc);
+    check(qw_pdf_view_open_memory(broken, sizeof(broken) - 1u, &options, &doc,
+                                  NULL) == QW_STATUS_OK,
+          "R1 recovers missing xref");
+    check(qw_pdf_view_page_count(doc) == 1u, "repaired page tree is usable");
+    check(qw_pdf_view_repair_count(doc) == 1u,
+          "one xref repair even though three objects were recovered");
+    qw_pdf_view_close(doc);
+
+    static const char orphan[] =
+        "%PDF-1.4\n1 0 obj\n<< /Type /Page /MediaBox [0 0 20 30] >>\n"
+        "endobj\n%%EOF\n";
+    options.repair_level = QW_REPAIR_R3;
+    check(qw_pdf_view_open_memory(orphan, sizeof(orphan) - 1u, &options, &doc,
+                                  NULL) == QW_STATUS_OK,
+          "R3 recovers an orphan page");
+    check(qw_pdf_view_repair_count(doc) == 2u, "xref and page tree repairs");
     qw_pdf_view_close(doc);
 }
 
@@ -1540,6 +1626,10 @@ int main(void) {
     test_geometry();
     test_rotation();
     test_encryption();
+    test_repair_count();
+    test_file_release(0u, QW_STATUS_OK);
+    test_file_release(1u, QW_STATUS_ERR_RESOURCE_LIMIT);
+    test_file_release(0u, QW_STATUS_ERR_INVALID_ARGUMENT);
     test_text_layer();
     test_text_line_ids();
     test_char_quads();
