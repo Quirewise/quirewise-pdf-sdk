@@ -46,6 +46,13 @@ if(NOT TARGET Quirewise::Jpeg)
         find_package(QuirewiseJpeg CONFIG REQUIRED)
     endif()
 endif()
+if(NOT TARGET Quirewise::Jbig2)
+    if(QUIREWISE_JBIG2_SOURCE_DIR)
+        add_subdirectory("${QUIREWISE_JBIG2_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-jbig2")
+    else()
+        find_package(QuirewiseJbig2 CONFIG REQUIRED)
+    endif()
+endif()
 if(NOT TARGET Quirewise::Pdf)
     if(QUIREWISE_PDF_SOURCE_DIR)
         add_subdirectory("${QUIREWISE_PDF_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-pdf")
@@ -78,7 +85,7 @@ set_target_properties(quirewise_pdf_raster PROPERTIES
     C_STANDARD 11
     C_STANDARD_REQUIRED ON)
 target_link_libraries(quirewise_pdf_raster
-    PUBLIC Quirewise::Types Quirewise::Core Quirewise::Jpeg
+    PUBLIC Quirewise::Types Quirewise::Core Quirewise::Jpeg Quirewise::Jbig2
            Quirewise::Jp2 Quirewise::Pdf Quirewise::PdfView Quirewise::PdfRender)
 target_compile_features(quirewise_pdf_raster PUBLIC c_std_11)
 target_include_directories(quirewise_pdf_raster

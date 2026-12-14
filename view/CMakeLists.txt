@@ -43,7 +43,15 @@ if(NOT TARGET Quirewise::Pdf)
 endif()
 
 add_library(quirewise_pdf_view ${QW_LIBRARY_TYPE}
-    src/pdf_view.c)
+    src/pdf_view.c
+    src/view_text.c
+    src/view_color.c
+    src/view_images.c
+    src/view_resources.c
+    src/view_annotations.c
+    src/view_shading.c
+    src/view_navigation.c
+    src/view_fonts.c)
 add_library(Quirewise::PdfView ALIAS quirewise_pdf_view)
 set_target_properties(quirewise_pdf_view PROPERTIES
     EXPORT_NAME PdfView
