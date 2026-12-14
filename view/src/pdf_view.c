@@ -18,6 +18,25 @@
 
 #define QW_PDF_VIEW_ARENA_BLOCK (64u * 1024u)
 
+/*
+ * One decoded font program per embedded stream.
+ *
+ * The arena never rewinds, and the renderer asks for a font program once per
+ * text run, so copying the decoded stream into the arena on every request grew
+ * a document by about the size of its fonts on every page render. Memoise the
+ * copy for the lifetime of the arena instead: one entry per program stream,
+ * keyed by the stream object, released with the arena (the nodes themselves
+ * are malloc-owned because the arena cannot free individually).
+ */
+struct QwPdfViewFontProgramCache {
+    QwPdfObj *stream;
+    uint8_t *data;
+    size_t size;
+    int is_cff;
+    uint32_t units_per_em;
+    struct QwPdfViewFontProgramCache *next;
+};
+
 struct QwPdfViewDoc {
     QwArena *arena;
     uint8_t *bytes;
@@ -28,6 +47,7 @@ struct QwPdfViewDoc {
     QwLimits limits;
     int repair_level;
     size_t repair_count;
+    struct QwPdfViewFontProgramCache *font_programs;
     atomic_int refcount;
     atomic_size_t allocated; /* bytes outstanding in caller-owned snapshots */
 };
@@ -73,6 +93,24 @@ static QwStatus qw_pdf_view_parse(QwPdfViewDoc *doc, const char *password) {
 
 static void qw_pdf_view_destroy(QwPdfViewDoc *doc);
 
+/* Drops the font program cache. The program bytes live in the arena and go
+ * away with it; only the malloc-owned nodes are released here, so call this
+ * before destroying or replacing the arena. */
+static void qw_pdf_view_font_programs_clear(QwPdfViewDoc *doc) {
+    struct QwPdfViewFontProgramCache *node;
+
+    if (doc == NULL) {
+        return;
+    }
+    node = doc->font_programs;
+    while (node != NULL) {
+        struct QwPdfViewFontProgramCache *next = node->next;
+        free(node);
+        node = next;
+    }
+    doc->font_programs = NULL;
+}
+
 QwPdfViewDoc *qw_pdf_view_retain(QwPdfViewDoc *doc) {
     if (doc != NULL) {
         (void)atomic_fetch_add_explicit(&doc->refcount, 1,
@@ -97,6 +135,7 @@ static void qw_pdf_view_destroy(QwPdfViewDoc *doc) {
     if (doc == NULL) {
         return;
     }
+    qw_pdf_view_font_programs_clear(doc);
     if (doc->arena != NULL) {
         qw_pdf_close(doc->document);
         qw_arena_destroy(doc->arena);
@@ -256,6 +295,10 @@ size_t qw_pdf_view_repair_count(const QwPdfViewDoc *doc) {
     return doc != NULL ? doc->repair_count : 0u;
 }
 
+size_t qw_pdf_view_document_bytes(const QwPdfViewDoc *doc) {
+    return doc != NULL && doc->arena != NULL ? qw_arena_bytes(doc->arena) : 0u;
+}
+
 const QwError *qw_pdf_view_last_error(const QwPdfViewDoc *doc) {
     if (doc == NULL) {
         return NULL;
@@ -314,6 +357,8 @@ QwStatus qw_pdf_view_unlock(QwPdfViewDoc *doc, const char *password,
     status = qw_pdf_view_parse(&attempt, password);
     if (status == QW_STATUS_OK && attempt.lock == QW_PDF_VIEW_UNLOCKED) {
         qw_pdf_close(doc->document);
+        /* The cached programs point into the arena that is about to go away. */
+        qw_pdf_view_font_programs_clear(doc);
         qw_arena_destroy(doc->arena);
         doc->arena = arena;
         doc->bytes = bytes;
@@ -6864,14 +6909,74 @@ static QwStatus qw_pdf_view_scope_font(const QwPdfViewDoc *doc,
     return QW_STATUS_ERR_UNSUPPORTED;
 }
 
+/*
+ * Decodes `stream` at most once per document and hands out the memoised copy.
+ *
+ * The result borrows the document arena, exactly like the previous per-call
+ * copy did; only the copy count changes. Memoisation is logically const state,
+ * so the const handle is cast here rather than widening the public API.
+ */
+static QwStatus qw_pdf_view_font_program_cached(const QwPdfViewDoc *doc,
+                                                QwPdfObj *stream, int is_cff,
+                                                QwPdfViewFontProgram *out_program) {
+    QwPdfViewDoc *mutable_doc = (QwPdfViewDoc *)(uintptr_t)doc;
+    struct QwPdfViewFontProgramCache *node;
+    QwBuffer buffer;
+    QwError error;
+    QwStatus status;
+
+    for (node = mutable_doc->font_programs; node != NULL; node = node->next) {
+        if (node->stream == stream) {
+            break;
+        }
+    }
+    if (node == NULL) {
+        qw_error_clear(&error);
+        qw_buffer_init(&buffer);
+        status = qw_pdf_stream_decode(doc->document, stream, &buffer, &error);
+        if (status != QW_STATUS_OK) {
+            qw_buffer_free(&buffer);
+            return status;
+        }
+        node = (struct QwPdfViewFontProgramCache *)calloc(1u, sizeof(*node));
+        if (node == NULL) {
+            qw_buffer_free(&buffer);
+            return QW_STATUS_ERR_OUT_OF_MEMORY;
+        }
+        node->data = (uint8_t *)qw_arena_alloc(
+            doc->arena, buffer.size == 0u ? 1u : buffer.size, 1);
+        if (node->data == NULL) {
+            free(node);
+            qw_buffer_free(&buffer);
+            return QW_STATUS_ERR_OUT_OF_MEMORY;
+        }
+        if (buffer.size != 0u) {
+            memcpy(node->data, buffer.data, buffer.size);
+        }
+        node->stream = stream;
+        node->size = buffer.size;
+        node->is_cff = is_cff;
+        node->units_per_em =
+            is_cff ? 0u : qw_pdf_glyph_units_per_em(node->data, buffer.size);
+        node->next = mutable_doc->font_programs;
+        mutable_doc->font_programs = node;
+        qw_buffer_free(&buffer);
+    }
+    memset(out_program, 0, sizeof(*out_program));
+    out_program->struct_size = sizeof(*out_program);
+    out_program->data = node->data;
+    out_program->size = node->size;
+    out_program->is_cff = node->is_cff;
+    out_program->units_per_em = node->units_per_em;
+    return QW_STATUS_OK;
+}
+
 QwStatus qw_pdf_view_font_program_in_scope(
     const QwPdfViewDoc *doc, const QwPdfViewScope *scope, const char *name,
     QwPdfViewFontProgram *out_program) {
     QwPdfObj *font = NULL;
     QwPdfObj *descriptor;
     QwPdfObj *stream = NULL;
-    QwBuffer buffer;
-    QwError error;
     QwStatus status;
     size_t i;
     const char *key;
@@ -6920,33 +7025,7 @@ QwStatus qw_pdf_view_font_program_in_scope(
     if (stream == NULL) {
         return QW_STATUS_ERR_UNSUPPORTED;
     }
-    qw_error_clear(&error);
-    qw_buffer_init(&buffer);
-    status = qw_pdf_stream_decode(doc->document, stream, &buffer, &error);
-    if (status != QW_STATUS_OK) {
-        qw_buffer_free(&buffer);
-        return status;
-    }
-    {
-        uint8_t *copy = (uint8_t *)qw_arena_alloc(
-            doc->arena, buffer.size == 0u ? 1u : buffer.size, 1);
-        if (copy == NULL) {
-            qw_buffer_free(&buffer);
-            return QW_STATUS_ERR_OUT_OF_MEMORY;
-        }
-        if (buffer.size != 0u) {
-            memcpy(copy, buffer.data, buffer.size);
-        }
-        memset(out_program, 0, sizeof(*out_program));
-        out_program->struct_size = sizeof(*out_program);
-        out_program->data = copy;
-        out_program->size = buffer.size;
-        out_program->is_cff = is_cff;
-        out_program->units_per_em =
-            is_cff ? 0u : qw_pdf_glyph_units_per_em(copy, buffer.size);
-    }
-    qw_buffer_free(&buffer);
-    return QW_STATUS_OK;
+    return qw_pdf_view_font_program_cached(doc, stream, is_cff, out_program);
 }
 
 QwStatus qw_pdf_view_font_program(const QwPdfViewDoc *doc, size_t page_index,
@@ -6957,8 +7036,6 @@ QwStatus qw_pdf_view_font_program(const QwPdfViewDoc *doc, size_t page_index,
     QwPdfObj *font = NULL;
     QwPdfObj *descriptor;
     QwPdfObj *stream = NULL;
-    QwBuffer buffer;
-    QwError error;
     QwStatus status;
     size_t i;
     const char *key;
@@ -7039,36 +7116,9 @@ QwStatus qw_pdf_view_font_program(const QwPdfViewDoc *doc, size_t page_index,
         qw_pdf_view_scope_free(scope);
         return QW_STATUS_ERR_UNSUPPORTED;
     }
-    qw_error_clear(&error);
-    qw_buffer_init(&buffer);
-    status = qw_pdf_stream_decode(doc->document, stream, &buffer, &error);
-    if (status != QW_STATUS_OK) {
-        qw_buffer_free(&buffer);
-        qw_pdf_view_scope_free(scope);
-        return status;
-    }
-    {
-        uint8_t *copy = (uint8_t *)qw_arena_alloc(
-            doc->arena, buffer.size == 0u ? 1u : buffer.size, 1);
-        if (copy == NULL) {
-            qw_buffer_free(&buffer);
-            qw_pdf_view_scope_free(scope);
-            return QW_STATUS_ERR_OUT_OF_MEMORY;
-        }
-        if (buffer.size != 0u) {
-            memcpy(copy, buffer.data, buffer.size);
-        }
-        memset(out_program, 0, sizeof(*out_program));
-        out_program->struct_size = sizeof(*out_program);
-        out_program->data = copy;
-        out_program->size = buffer.size;
-        out_program->is_cff = is_cff;
-        out_program->units_per_em =
-            is_cff ? 0u : qw_pdf_glyph_units_per_em(copy, buffer.size);
-    }
-    qw_buffer_free(&buffer);
+    status = qw_pdf_view_font_program_cached(doc, stream, is_cff, out_program);
     qw_pdf_view_scope_free(scope);
-    return QW_STATUS_OK;
+    return status;
 }
 
 QwPdfViewAction qw_pdf_view_status_action(QwStatus status) {

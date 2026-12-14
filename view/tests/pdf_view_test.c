@@ -243,6 +243,56 @@ static void test_repair_count(void) {
     qw_pdf_view_close(doc);
 }
 
+/*
+ * The font program is memoised per embedded stream: the arena never rewinds, so
+ * copying the decoded program on every request (the renderer asks once per text
+ * run) grew a document by its font size on every render. Asking twice must
+ * return the same bytes without growing the arena.
+ */
+static void test_font_program_cache(void) {
+    char path[1024];
+    QwPdfViewDoc *doc = NULL;
+    QwPdfViewPageFonts fonts;
+    QwPdfViewFontProgram first;
+    QwPdfViewFontProgram second;
+    size_t after_first;
+    size_t i;
+
+    snprintf(path, sizeof(path), "%s/text-lines.pdf", data_dir());
+    check(qw_pdf_view_open_file(path, NULL, &doc, NULL) == QW_STATUS_OK,
+          "font cache: fixture opens");
+    if (doc == NULL) {
+        return;
+    }
+    memset(&fonts, 0, sizeof(fonts));
+    check(qw_pdf_view_page_fonts(doc, 0u, &fonts) == QW_STATUS_OK,
+          "font cache: page fonts enumerate");
+    if (fonts.count == 0u || fonts.items[0].name == NULL) {
+        check(0, "font cache: a named font exists");
+        qw_pdf_view_page_fonts_free(&fonts);
+        qw_pdf_view_close(doc);
+        return;
+    }
+    memset(&first, 0, sizeof(first));
+    check(qw_pdf_view_font_program(doc, 0u, fonts.items[0].name, &first) ==
+              QW_STATUS_OK,
+          "font cache: program is available");
+    check(first.size > 0u, "font cache: program has bytes");
+    after_first = qw_pdf_view_document_bytes(doc);
+    for (i = 0u; i < 8u; ++i) {
+        memset(&second, 0, sizeof(second));
+        check(qw_pdf_view_font_program(doc, 0u, fonts.items[0].name, &second) ==
+                  QW_STATUS_OK,
+              "font cache: repeated request succeeds");
+        check(second.data == first.data && second.size == first.size,
+              "font cache: repeated request reuses the decoded program");
+    }
+    check(qw_pdf_view_document_bytes(doc) == after_first,
+          "font cache: repeated requests do not grow the arena");
+    qw_pdf_view_page_fonts_free(&fonts);
+    qw_pdf_view_close(doc);
+}
+
 static void test_file_and_errors(void) {
     char path[1024];
     QwPdfViewDoc *doc = NULL;
@@ -1663,6 +1713,7 @@ int main(void) {
     test_labels_and_preferences();
     test_budget();
     test_action_mapping();
+    test_font_program_cache();
     test_file_and_errors();
     if (failures != 0) {
         fprintf(stderr, "pdf_view_test: %d failure(s)\n", failures);

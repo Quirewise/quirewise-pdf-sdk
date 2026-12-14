@@ -80,6 +80,41 @@ static void qw_raster_mask_release(RasterCtx *ctx) {
     ctx->mask = NULL;
 }
 
+/*
+ * Releases every scratch buffer a render allocated. The pixel buffer is not
+ * touched: the caller owns it on success and frees it on failure.
+ *
+ * This used to be open-coded at each exit, and the successful exit forgot
+ * glyph_mask and text_clip, so every text page leaked one byte per output
+ * pixel per render (both are width*height byte masks).
+ */
+static void qw_raster_ctx_release(RasterCtx *ctx) {
+    size_t i;
+
+    free(ctx->path);
+    ctx->path = NULL;
+    ctx->path_count = 0u;
+    ctx->path_capacity = 0u;
+    free(ctx->clip);
+    ctx->clip = NULL;
+    free(ctx->glyph_mask);
+    ctx->glyph_mask = NULL;
+    ctx->glyph_mask_size = 0u;
+    free(ctx->text_clip);
+    ctx->text_clip = NULL;
+    qw_raster_mask_release(ctx);
+    /* Buffers of groups still open when the render ended early. */
+    for (i = 0u; i < 8u; ++i) {
+        free(ctx->group_buffers[i]);
+        ctx->group_buffers[i] = NULL;
+        free(ctx->group_backdrops[i]);
+        ctx->group_backdrops[i] = NULL;
+        ctx->group_parent[i] = NULL;
+        ctx->group_knockout[i] = 0;
+    }
+    ctx->group_depth = 0u;
+}
+
 static uint8_t qw_raster_channel(double value) {
     double scaled = value * 255.0 + 0.5;
     if (scaled <= 0.0) return 0u;
@@ -630,7 +665,22 @@ static void qw_raster_text_fill(RasterCtx *ctx, const QwPdfRenderOp *op,
     }
     memset(ctx->glyph_mask + (size_t)min_row * (size_t)ctx->width, 0,
            (size_t)(max_row - min_row) * (size_t)ctx->width);
-    if (qw_raster_mask_path(ctx, ctx->glyph_mask, 1, &op->ctm, min_row,
+    /*
+     * Even-odd, deliberately, and not the non-zero rule the spec implies for
+     * glyph outlines.
+     *
+     * Non-zero is only correct when the contour orientations coming out of the
+     * outline builder match the font's. Measured against Ghostscript on
+     * text-type0-cff.pdf and simple-tounicode.pdf, non-zero is the closer rule
+     * (81/109 and 106/116 of the pixels where the two rules disagree), but on
+     * an embedded-font CJK sample it removes 7,577 inked pixels that
+     * Ghostscript keeps, i.e. the contour orientations are not reliable for
+     * every font. Even-odd is orientation-independent, so it fails symmetrically
+     * instead of dropping ink on some fonts. Fix the orientation handling
+     * before switching this; the measurement is in the commit that added the
+     * render regression test.
+     */
+    if (qw_raster_mask_path(ctx, ctx->glyph_mask, QW_PDF_FILL_RULE_EVEN_ODD, &op->ctm, min_row,
                             max_row)) {
         for (y = min_row; y < max_row; ++y) {
             for (x = 0; x < ctx->width; ++x) {
@@ -677,7 +727,8 @@ static void qw_raster_text_clip_add(RasterCtx *ctx,
     }
     memset(ctx->glyph_mask + (size_t)min_row * (size_t)ctx->width, 0,
            (size_t)(max_row - min_row) * (size_t)ctx->width);
-    if (!qw_raster_mask_path(ctx, ctx->glyph_mask, 1, &op->ctm, min_row,
+    /* Same rule as the fill path; see the note in qw_raster_text_fill. */
+    if (!qw_raster_mask_path(ctx, ctx->glyph_mask, QW_PDF_FILL_RULE_EVEN_ODD, &op->ctm, min_row,
                              max_row)) {
         return;
     }
@@ -2050,22 +2101,14 @@ QwStatus qw_pdf_raster_page(const QwPdfViewDoc *doc, size_t index,
         if (status != QW_STATUS_OK) {
             qw_pdf_display_list_free(&list);
             free(ctx.pixels);
-            free(ctx.path);
-            free(ctx.clip);
-            qw_raster_mask_release(&ctx);
-        free(ctx.mask);
-        free(ctx.glyph_mask);
+            qw_raster_ctx_release(&ctx);
             return status;
         }
-                status = qw_raster_exec(&ctx, &list, 0u, list.op_count);
+        status = qw_raster_exec(&ctx, &list, 0u, list.op_count);
         qw_pdf_display_list_free(&list);
         if (status != QW_STATUS_OK) {
             free(ctx.pixels);
-            free(ctx.path);
-            free(ctx.clip);
-            qw_raster_mask_release(&ctx);
-        free(ctx.mask);
-        free(ctx.glyph_mask);
+            qw_raster_ctx_release(&ctx);
             return status;
         }
         out_image->struct_size = sizeof(*out_image);
@@ -2076,9 +2119,7 @@ QwStatus qw_pdf_raster_page(const QwPdfViewDoc *doc, size_t index,
         out_image->ops_applied = ctx.applied;
         out_image->ops_skipped = ctx.skipped;
         out_image->truncated = truncated;
-        free(ctx.path);
-        free(ctx.clip);
-        qw_raster_mask_release(&ctx);
+        qw_raster_ctx_release(&ctx);
         return QW_STATUS_OK;
     }
 }

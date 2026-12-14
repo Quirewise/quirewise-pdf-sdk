@@ -659,6 +659,15 @@ QW_API size_t qw_pdf_view_page_count(const QwPdfViewDoc *doc);
  * Returns zero for NULL, a clean document, or the default repair level 0. */
 QW_API size_t qw_pdf_view_repair_count(const QwPdfViewDoc *doc);
 
+/*
+ * Bytes currently held by the document arena: the input snapshot, the parsed
+ * object graph and any decoded font programs. Diagnostic only. The arena never
+ * rewinds, so this value only grows until close; a render loop that keeps
+ * increasing it by a page's worth is re-decoding per render instead of reusing.
+ * Returns zero for NULL.
+ */
+QW_API size_t qw_pdf_view_document_bytes(const QwPdfViewDoc *doc);
+
 /* Current encryption state. */
 QW_API QwPdfViewLockState qw_pdf_view_lock_state(const QwPdfViewDoc *doc);
 

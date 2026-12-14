@@ -3,6 +3,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <unistd.h>
+#endif
+
 #include "quirewise/pdf_raster/pdf_raster.h"
 
 static int failures;
@@ -35,6 +42,33 @@ static QwPdfViewDoc *open_fixture(const char *name) {
         return NULL;
     }
     return doc;
+}
+
+/* Process private bytes, or -1 when the platform has no cheap counter. */
+static long private_kb(void) {
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS_EX counters;
+    memset(&counters, 0, sizeof(counters));
+    counters.cb = sizeof(counters);
+    if (!GetProcessMemoryInfo(GetCurrentProcess(),
+                              (PROCESS_MEMORY_COUNTERS *)&counters,
+                              sizeof(counters))) {
+        return -1;
+    }
+    return (long)(counters.PrivateUsage / 1024u);
+#else
+    FILE *file = fopen("/proc/self/statm", "r");
+    long size = 0;
+    long resident = 0;
+    if (file == NULL) {
+        return -1;
+    }
+    if (fscanf(file, "%ld %ld", &size, &resident) != 2) {
+        resident = -1;
+    }
+    fclose(file);
+    return resident < 0 ? -1 : resident * (long)(sysconf(_SC_PAGESIZE) / 1024);
+#endif
 }
 
 /*
@@ -1937,6 +1971,65 @@ static void test_region_invariant(void) {
     }
 }
 
+/*
+ * Repeatedly rendering the same page must not retain memory.
+ *
+ * Two leaks were real and are guarded here. The view layer copied every
+ * embedded font program into the document arena once per text run, so a
+ * document grew by its font size on every render. The raster never freed its
+ * glyph mask or text clip on the successful exit, losing one byte per output
+ * pixel per render. The arena must be stable after the first render, and
+ * process private bytes must not accumulate across renders.
+ */
+static void test_render_memory(void) {
+    QwPdfViewDoc *doc = open_fixture("text-lines.pdf");
+    QwPdfRasterOptions options;
+    size_t arena_first = 0u;
+    size_t arena_last = 0u;
+    long private_first;
+    long private_last;
+    int i;
+
+    CHECK(doc != NULL, "render memory fixture opens");
+    if (doc == NULL) {
+        return;
+    }
+    qw_pdf_raster_options_init(&options);
+    options.scale = 8.0;
+    options.max_pixels = 4u * 1024u * 1024u;
+    private_first = private_kb();
+    for (i = 0; i < 30; ++i) {
+        QwPdfRasterImage image;
+        memset(&image, 0, sizeof(image));
+        CHECK(qw_pdf_raster_page(doc, 0u, &options, &image) == QW_STATUS_OK,
+              "render memory iteration succeeds");
+        qw_pdf_raster_image_free(&image);
+        if (i == 1) {
+            arena_first = qw_pdf_view_document_bytes(doc);
+            private_first = private_kb();
+        }
+        arena_last = qw_pdf_view_document_bytes(doc);
+        private_last = private_kb();
+    }
+    printf("render memory: arena %zu -> %zu bytes over 28 renders, "
+           "private %ld -> %ld KiB\n",
+           arena_first, arena_last, private_first, private_last);
+    /*
+     * The arena grows in whole 64 KiB blocks, so one late block is normal
+     * housekeeping. The leak this guards used to add a whole font (megabytes)
+     * per render, so a 1 MiB ceiling over 28 renders is decisive without being
+     * sensitive to block granularity.
+     */
+    CHECK(arena_last <= arena_first + (1u * 1024u * 1024u),
+          "document arena does not grow per render");
+    if (private_first > 0 && private_last > 0) {
+        /* 28 leaking renders of 800x480 would be ~10 MB; allow allocator noise. */
+        CHECK(private_last - private_first < 4096,
+              "repeated renders do not grow process private bytes");
+    }
+    qw_pdf_view_close(doc);
+}
+
 int main(void) {
     test_options();
     test_fill_rect();
@@ -1953,6 +2046,7 @@ int main(void) {
     test_stroke();
     test_viewport_and_truncation();
     test_region_invariant();
+    test_render_memory();
     test_alpha();
     test_blend_mode();
     test_text();
