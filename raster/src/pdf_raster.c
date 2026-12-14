@@ -7,7 +7,6 @@
 
 #include "quirewise/jbig2/jbig2.h"
 #include "quirewise/jp2/jp2.h"
-#include "quirewise/pdf/internal/pdf_internal.h"
 #include "quirewise/jpeg/jpeg.h"
 #include "quirewise/pdf_render/pdf_render.h"
 #include "quirewise/pdf_view/pdf_view.h"

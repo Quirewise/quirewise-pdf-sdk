@@ -7,7 +7,6 @@
 
 #include "quirewise/pdf_view/pdf_view.h"
 
-#include "quirewise/pdf/internal/pdf_internal.h"
 #include "pdf_glyph_map.h"
 
 #include <math.h>
