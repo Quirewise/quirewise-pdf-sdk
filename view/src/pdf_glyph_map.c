@@ -1,5 +1,7 @@
 /* Simple-font glyph-id mapping: CFF via AGL names, embedded Type 1 via its
- * charstring names, and TrueType/OpenType via cmap. */
+ * charstring names, and TrueType/OpenType via cmap. The Type 1 branch is
+ * compiled only when the pinned PDF library advertises QW_PDF_TYPE1_GLYPHS,
+ * so a consumer pinned to an older PDF build still links. */
 
 #include <string.h>
 
