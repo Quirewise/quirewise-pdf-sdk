@@ -1,0 +1,319 @@
+import 'dart:ffi';
+import 'dart:typed_data';
+
+import 'package:ffi/ffi.dart';
+
+import 'bindings.dart';
+import 'document_source.dart';
+import 'outline.dart';
+
+/// `DocumentSource` 的真实实现：经 `qwv_*` 薄封装调用 Quirewise。
+///
+/// 句柄非线程安全：一个实例只在一个 isolate 内使用。
+class QuirewiseDocumentSource implements DocumentSource {
+  QuirewiseDocumentSource({
+    QuirewiseBindings? bindings,
+    this.repairLevel = QuirewiseRepairLevel.none,
+  }) : _bindings = bindings;
+
+  final QuirewiseRepairLevel repairLevel;
+
+  QuirewiseBindings? _bindings;
+  Pointer<Void> _doc = nullptr;
+  var _open = false;
+  final _pageInfoCache = <int, PageInfo>{};
+
+  @override
+  bool get isOpen => _open;
+
+  /// Current SDK document arena size, excluding page bitmaps and UI caches.
+  /// Unavailable before open, after close, or with older native libraries.
+  int? get documentBytes => _open ? _b.documentBytes(_doc) : null;
+
+  QuirewiseBindings get _b {
+    final existing = _bindings;
+    if (existing != null) return existing;
+    final loaded = QuirewiseBindings.tryLoad();
+    if (loaded == null) throw QuirewiseLibraryMissing();
+    _bindings = loaded;
+    return loaded;
+  }
+
+  @override
+  Future<DocumentInfo> open(String path, {String? password}) async {
+    if (_open) await close();
+
+    final b = _b;
+    final pathPtr = path.toNativeUtf8();
+    final passwordPtr = (password != null && password.isNotEmpty)
+        ? password.toNativeUtf8()
+        : nullptr;
+    final outDoc = calloc<Pointer<Void>>();
+
+    try {
+      final status = b.open(
+        pathPtr,
+        passwordPtr,
+        outDoc,
+        repairLevel: repairLevel,
+      );
+      if (status != 0) {
+        throw EngineException(
+          mapStatus(status),
+          'open $path failed (status $status)',
+        );
+      }
+      final doc = outDoc.value;
+      if (doc == nullptr) {
+        throw EngineException(EngineErrorCode.internal, 'open 返回空句柄');
+      }
+      final lockState = b.lockState(doc);
+      if (password != null && lockState == 2) {
+        throw EngineException(EngineErrorCode.wrongPassword, '密码错误');
+      }
+
+      final count = calloc<UintPtr>();
+      try {
+        final countStatus = b.pageCount(doc, count);
+        if (countStatus != 0) {
+          throw EngineException(mapStatus(countStatus), 'page_count 失败');
+        }
+        final info = DocumentInfo(
+          path: path,
+          pageCount: count.value,
+          encrypted: lockState != 0,
+          repairCount: b.repairCount(doc),
+        );
+        // Transfer ownership only after all opening checks have succeeded.
+        _doc = doc;
+        outDoc.value = nullptr;
+        _open = true;
+        _pageInfoCache.clear();
+        return info;
+      } finally {
+        calloc.free(count);
+      }
+    } finally {
+      if (outDoc.value != nullptr) b.close(outDoc.value);
+      if (passwordPtr != nullptr) malloc.free(passwordPtr);
+      calloc.free(outDoc);
+      malloc.free(pathPtr);
+    }
+  }
+
+  @override
+  Future<PageInfo> pageInfo(int page) async {
+    _ensureOpen();
+    final cached = _pageInfoCache[page];
+    if (cached != null) return cached;
+
+    final width = calloc<Double>();
+    final height = calloc<Double>();
+    final rotation = calloc<Int32>();
+    try {
+      final status = _b.pageInfo(_doc, page, width, height, rotation);
+      if (status != 0) {
+        throw EngineException(mapStatus(status), 'page_info $page failed');
+      }
+      final value = PageInfo(
+        index: page,
+        width: width.value,
+        height: height.value,
+        rotation: rotation.value,
+        hasText: true,
+      );
+      _pageInfoCache[page] = value;
+      return value;
+    } finally {
+      calloc.free(width);
+      calloc.free(height);
+      calloc.free(rotation);
+    }
+  }
+
+  @override
+  Future<Raster> rasterize(RasterRequest request) async {
+    _ensureOpen();
+    final geometry = await pageInfo(request.page);
+
+    final regionWidth = request.isFullPage ? geometry.width : request.width;
+    if (regionWidth <= 0) {
+      throw EngineException(EngineErrorCode.argument, '取景宽度必须为正');
+    }
+
+    final pixels = calloc<Pointer<Uint8>>();
+    final outWidth = calloc<Int32>();
+    final outHeight = calloc<Int32>();
+    final outBytes = calloc<UintPtr>();
+    final outSkipped = calloc<UintPtr>();
+    try {
+      final status = _b.rasterPage(
+        _doc,
+        request.page,
+        request.outWidth / regionWidth,
+        // max_pixels 是上限而不是期望值：引擎对设备尺寸向上取整，
+        // 恰好等于 outWidth*outHeight 时可能多出一行而触发 RESOURCE_LIMIT。
+        (request.outWidth * request.outHeight * 2).clamp(1 << 20, 1 << 26),
+        pixels,
+        outWidth,
+        outHeight,
+        outBytes,
+        outSkipped,
+      );
+      if (status != 0) {
+        throw EngineException(
+          mapStatus(status),
+          'raster ${request.page} failed',
+        );
+      }
+      final ptr = pixels.value;
+      final w = outWidth.value;
+      final h = outHeight.value;
+      final bytes = outBytes.value;
+      if (ptr == nullptr || bytes != w * h * 4) {
+        if (ptr != nullptr) _b.freePixels(ptr);
+        throw EngineException(
+          EngineErrorCode.internal,
+          'raster 返回了不完整的像素缓冲 ($w×$h, $bytes bytes)',
+        );
+      }
+      try {
+        return Raster(
+          width: w,
+          height: h,
+          rgba: Uint8List.fromList(ptr.asTypedList(bytes)),
+        );
+      } finally {
+        _b.freePixels(ptr);
+      }
+    } finally {
+      calloc.free(pixels);
+      calloc.free(outWidth);
+      calloc.free(outHeight);
+      calloc.free(outBytes);
+      calloc.free(outSkipped);
+    }
+  }
+
+  @override
+  Future<List<OutlineEntry>> outline() async {
+    _ensureOpen();
+    final out = calloc<Pointer<QwvOutlineEntry>>();
+    final count = calloc<UintPtr>();
+    try {
+      final status = _b.outline(_doc, out, count);
+      if (status != 0) {
+        throw EngineException(mapStatus(status), 'outline failed ($status)');
+      }
+      final n = count.value;
+      final base = out.value;
+      if (base == nullptr || n == 0) return const [];
+      final entries = <OutlineEntry>[];
+      for (var i = 0; i < n; i++) {
+        final entry = base[i];
+        final titlePtr = entry.title;
+        entries.add(
+          OutlineEntry(
+            title: titlePtr == nullptr ? '' : titlePtr.toDartString(),
+            pageIndex: entry.pageIndex,
+            depth: entry.depth,
+            hasDestination: entry.hasDestination != 0,
+          ),
+        );
+      }
+      _b.outlineFree(base, n);
+      return entries;
+    } finally {
+      calloc.free(out);
+      calloc.free(count);
+    }
+  }
+
+  @override
+  Future<PageText> pageText(int page) async {
+    _ensureOpen();
+    final out = calloc<Pointer<QwvTextRun>>();
+    final count = calloc<UintPtr>();
+    try {
+      final status = _b.pageText(_doc, page, out, count);
+      if (status != 0) {
+        throw EngineException(
+          mapStatus(status),
+          'page_text $page failed ($status)',
+        );
+      }
+      final n = count.value;
+      final base = out.value;
+      if (base == nullptr || n == 0) {
+        return PageText(page: page, runs: const []);
+      }
+      final runs = <TextRun>[];
+      for (var i = 0; i < n; i++) {
+        final run = base[i];
+        final textPtr = run.text;
+        final fontPtr = run.fontName;
+        runs.add(
+          TextRun(
+            rect: PdfRect(run.x0, run.y0, run.x1, run.y1),
+            text: textPtr == nullptr ? '' : textPtr.toDartString(),
+            fontName: fontPtr == nullptr ? null : fontPtr.toDartString(),
+            fontSize: run.fontSize,
+            color: run.color,
+            lineId: run.lineId,
+            isImage: run.isImage != 0,
+          ),
+        );
+      }
+      _b.pageTextFree(base, n);
+      return PageText(page: page, runs: runs);
+    } finally {
+      calloc.free(out);
+      calloc.free(count);
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    if (_doc != nullptr) {
+      _b.close(_doc);
+      _doc = nullptr;
+    }
+    _open = false;
+    _pageInfoCache.clear();
+  }
+
+  void _ensureOpen() {
+    if (!_open || _doc == nullptr) {
+      throw EngineException(EngineErrorCode.argument, '文档尚未打开');
+    }
+  }
+}
+
+/// `QwStatus` → [EngineErrorCode]。映射固定，不可重排。
+EngineErrorCode mapStatus(int status) {
+  switch (status) {
+    case -1:
+      return EngineErrorCode.argument;
+    case -2:
+      return EngineErrorCode.limit;
+    case -3:
+      return EngineErrorCode.io;
+    case -4:
+    case -6:
+    case -8:
+      return EngineErrorCode.format;
+    case -5:
+    case -9:
+      return EngineErrorCode.unsupported;
+    case -11:
+      return EngineErrorCode.limit;
+    case -12:
+      return EngineErrorCode.canceled;
+    case -13:
+      return EngineErrorCode.locked;
+    case -14:
+      return EngineErrorCode.internal;
+    default:
+      return EngineErrorCode.internal;
+  }
+}

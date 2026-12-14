@@ -1,0 +1,45 @@
+# Quirewise PDF for Dart
+
+English · [简体中文](README.zh-CN.md)
+
+Open PDF files, inspect pages, read outlines and text, and render RGBA images with Dart 3.11 or later. Flutter is optional. Use one document per isolate and close it when finished.
+
+Download `quirewise.dll` (Windows x64) or `libquirewise.so` (Linux x64) from the [matching native release](https://github.com/Quirewise/quirewise-pdf-sdk/releases/tag/native-v0.2.5). Verify `SHA256SUMS`, then place the library next to your executable or set `QUIREWISE_DLL` to its absolute path. Pin both dependencies to the same `native-v` tag. The Dart package version follows the SDK interface, while native tags identify tested binary builds.
+
+```yaml
+dependencies:
+  quirewise_pdf:
+    git:
+      url: https://github.com/Quirewise/quirewise-pdf-sdk.git
+      ref: native-v0.2.5
+      path: bindings/dart
+```
+
+```dart
+import 'package:quirewise_pdf/quirewise_pdf.dart';
+
+Future<int> pageCount(String path) async {
+  final pdf = QuirewiseDocumentSource();
+  try {
+    return (await pdf.open(path)).pageCount;
+  } finally {
+    await pdf.close();
+  }
+}
+```
+
+## Build and verify
+
+From the SDK root on Linux, use Git, CMake 3.21+, Ninja, a C compiler, Python 3.10+ and Dart. The build uses the checked-out SDK and [pinned dependencies](../../native/sources.lock.json). For Windows use clang-cl in an x64 MSVC environment and substitute `dist/quirewise.dll` as shown in [CI](../../.github/workflows/native.yml).
+
+```sh
+python native/tools/clone_quirewise.py
+python native/tools/build_native.py
+python native/tools/verify_native.py dist/libquirewise.so --fixture build/smoke.pdf
+export QUIREWISE_DLL="$PWD/dist/libquirewise.so"
+export QUIREWISE_TEST_PDF="$PWD/build/smoke.pdf"
+cd bindings/dart
+dart pub get
+dart analyze
+dart test
+```

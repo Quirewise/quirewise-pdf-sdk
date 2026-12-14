@@ -1,5 +1,7 @@
 # quirewise-pdf-sdk
 
+[Dart bindings](bindings/dart/README.md) · [Dart 接入指南](bindings/dart/README.zh-CN.md)
+
 Quirewise 的应用层 PDF 栈：**一个仓库，三个库，一个版本**。
 
 ```
@@ -83,3 +85,9 @@ find_package(QuirewisePdfRaster CONFIG REQUIRED)
 ## 许可
 
 MIT，见 `LICENSE`。各组件目录下的 `LICENSE` 为合并前原件。
+
+## Licensing · 许可
+
+The C SDK is MIT licensed. The [Dart bindings](bindings/dart/LICENSE) and [shared library wrapper and tools](native/LICENSE) use Apache-2.0 with the original MIT notices retained in each directory.
+
+C SDK 采用 MIT 许可。Dart 绑定、动态库封装和配套工具采用 Apache-2.0 许可，各目录均保留原 MIT 声明。

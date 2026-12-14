@@ -1,0 +1,142 @@
+name: Quirewise patch integration
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish compatible patches after both native checks pass
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: quirewise-patch
+  cancel-in-progress: false
+jobs:
+  discover:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      changed: ${{ steps.pin.outputs.changed }}
+      tag: ${{ steps.pin.outputs.tag }}
+      previous: ${{ steps.pin.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s native/tools -p 'test_upstream.py'
+      - id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 native/tools/upstream.py --write
+      - if: steps.pin.outputs.changed == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: candidate
+          path: |
+            native/sources.lock.json
+            candidate.md
+          if-no-files-found: error
+  verify:
+    needs: discover
+    if: needs.discover.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            file: quirewise.dll
+          - os: ubuntu-latest
+            file: libquirewise.so
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dart-lang/setup-dart@v1
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Fetch previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ needs.discover.outputs.previous }}
+        shell: bash
+        run: gh release download "$PREVIOUS" -p '${{ matrix.file }}' -D baseline
+      - run: python native/tools/clone_quirewise.py
+      - run: python native/tools/build_native.py
+      - name: Compare ABI, memory, orientation, typography and latency
+        shell: bash
+        run: |
+          set -eo pipefail
+          python native/tools/verify_native.py dist/${{ matrix.file }} --baseline baseline/${{ matrix.file }} --fixture build/smoke.pdf | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Test Dart with the candidate
+        working-directory: bindings/dart
+        shell: bash
+        run: |
+          set -euo pipefail
+          dart pub get
+          dart analyze
+          dart test -r expanded | tee tests.log
+          if grep -Eq '~[1-9]|Skip:' tests.log; then exit 1; fi
+        env:
+          QUIREWISE_DLL: ${{ github.workspace }}/dist/${{ matrix.file }}
+          QUIREWISE_TEST_PDF: ${{ github.workspace }}/build/smoke.pdf
+      - uses: actions/upload-artifact@v6
+        with:
+          name: tested-${{ matrix.file }}
+          path: dist/${{ matrix.file }}
+          if-no-files-found: error
+  publish:
+    needs: [discover, verify]
+    if: github.event_name == 'schedule' || inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: candidate
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: tested-*
+          merge-multiple: true
+          path: dist
+      - name: Publish exactly the two tested binaries from the locked commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.discover.outputs.tag }}
+          PREVIOUS: ${{ needs.discover.outputs.previous }}
+        run: |
+          set -euo pipefail
+          test "$(python3 -c 'import sys; sys.path.insert(0,"native/tools"); from upstream import latest_native; print(latest_native()["tag_name"])')" = "$PREVIOUS"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- native/sources.lock.json
+          if ! git diff --cached --quiet; then
+            git commit -m "build(native): integrate verified Quirewise patches for $TAG"
+          fi
+          git tag "$TAG"
+          (cd dist && sha256sum quirewise.dll libquirewise.so > SHA256SUMS)
+          cat > notes.md <<EOF
+          Windows and Linux x64 · ABI 2
+
+          This patch updates the [pinned Quirewise sources](https://github.com/$GITHUB_REPOSITORY/compare/$PREVIOUS...$TAG). Download the library for your platform and verify it against \`SHA256SUMS\`. Keep the Dart bindings on the same tag.
+
+          本次补丁更新了 [Quirewise 依赖](https://github.com/$GITHUB_REPOSITORY/compare/$PREVIOUS...$TAG)。请选择对应平台的动态库，用 \`SHA256SUMS\` 核对文件，并使用相同标签的 Dart 绑定。
+
+          [Rendering and ABI checks · 渲染与接口验证]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          EOF
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG"
+          gh release create "$TAG" --verify-tag --latest=false --title "Quirewise PDF Native $TAG" --notes-file notes.md dist/quirewise.dll dist/libquirewise.so dist/SHA256SUMS

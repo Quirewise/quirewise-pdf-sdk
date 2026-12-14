@@ -2,3 +2,9 @@ build/
 build-*/
 .tmp/
 *.user
+/.native/
+/dist/
+/bindings/dart/.dart_tool/
+/bindings/dart/pubspec.lock
+/native/tools/__pycache__/
+/candidate.md
