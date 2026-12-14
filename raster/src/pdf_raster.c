@@ -808,6 +808,34 @@ static void qw_raster_text(RasterCtx *ctx, const QwPdfRenderOp *op,
                     }
                 }
                 qw_pdf_cff_glyph_free(&outline);
+            } else if (qw_pdf_type1_probe(font->data, font->size)) {
+                /* Type 1 charstrings are already flattened to polylines in
+                 * 1/1000 em units, so only the text scale applies. */
+                QwPdfType1Glyph outline;
+                memset(&outline, 0, sizeof(outline));
+                if (qw_pdf_type1_glyph_outline(font->data, font->size,
+                                               glyph->gid, &outline)) {
+                    size_t contour;
+                    size_t first = 0u;
+                    double scale = size / 1000.0;
+                    for (contour = 0u; contour < outline.contour_count;
+                         ++contour) {
+                        size_t last = outline.contour_end[contour];
+                        size_t i;
+                        if (last >= outline.count) break;
+                        ctx->has_subpath = 1;
+                        ctx->subpath_start = ctx->path_count;
+                        for (i = first; i <= last; ++i) {
+                            qw_raster_text_point(
+                                ctx, &op->data.text.matrix, 1.0, origin_x,
+                                (double)outline.x[i] * scale,
+                                (double)outline.y[i] * scale);
+                        }
+                        if (paint_stroke) qw_raster_close_glyph_contour(ctx);
+                        first = last + 1u;
+                    }
+                }
+                qw_pdf_type1_glyph_free(&outline);
             } else {
                 QwPdfGlyphOutline outline;
                 double scale = font->units_per_em != 0u
