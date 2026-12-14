@@ -26,6 +26,8 @@ jobs:
         with:
           python-version: '3.12'
       - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.11.5'
       - if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
       - run: python -m unittest discover -s native/tools -p test_upstream.py
