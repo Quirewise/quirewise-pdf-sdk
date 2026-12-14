@@ -25,7 +25,7 @@ set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../raster" "${CMAKE_BINARY_DIR}/quirewise-pdf-raster")
 
-add_library(quirewise_view SHARED quirewise_view_shim.c)
+add_library(quirewise_view SHARED "${CMAKE_CURRENT_LIST_DIR}/../raster/bindings/quirewise_view_shim.c")
 target_link_libraries(quirewise_view PRIVATE Quirewise::PdfRaster)
 set_target_properties(quirewise_view PROPERTIES
     OUTPUT_NAME quirewise

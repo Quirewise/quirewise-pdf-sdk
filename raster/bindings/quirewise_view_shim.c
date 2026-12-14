@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 LumaLeaf. See ../../native/NOTICE and ../../native/LICENSES/MIT.txt.
+ */
 /*
  * Quirewise PDF shared library.
  *
