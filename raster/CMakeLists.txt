@@ -69,7 +69,8 @@ if(NOT TARGET Quirewise::PdfRender)
 endif()
 
 add_library(quirewise_pdf_raster ${QW_LIBRARY_TYPE}
-    src/pdf_raster.c)
+    src/pdf_raster.c
+    src/pdf_glyph_paint.c)
 add_library(Quirewise::PdfRaster ALIAS quirewise_pdf_raster)
 set_target_properties(quirewise_pdf_raster PROPERTIES
     EXPORT_NAME PdfRaster

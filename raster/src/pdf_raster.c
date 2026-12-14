@@ -11,70 +11,9 @@
 #include "quirewise/jpeg/jpeg.h"
 #include "quirewise/pdf_render/pdf_render.h"
 #include "quirewise/pdf_view/pdf_view.h"
+#include "pdf_raster_private.h"
 
-#define QW_RASTER_MAX_SAVE 16
-#define QW_RASTER_DEFAULT_PIXELS ((size_t)4096u * 4096u)
 
-typedef struct RasterPoint {
-    double x;
-    double y;
-    int move;
-} RasterPoint;
-
-typedef struct RasterMask {
-    uint8_t *bytes;
-    int references;
-} RasterMask;
-
-typedef struct RasterState {
-    double fill[3];
-    double stroke[3];
-    double line_width;
-    uint8_t *clip;
-    int has_clip;
-    double fill_alpha;
-    double stroke_alpha;
-    int blend_mode;
-    RasterMask *mask;
-} RasterState;
-
-typedef struct RasterCtx {
-    int width;
-    int height;
-    uint8_t *pixels;
-    double scale;
-    double x0; /* crop box left */
-    double y1; /* crop box top */
-    double fill[3];
-    double stroke[3];
-    double fill_alpha;
-    double stroke_alpha;
-    int blend_mode;
-    double line_width;
-    uint8_t *clip;
-    RasterPoint *path;
-    size_t path_count;
-    size_t path_capacity;
-    size_t subpath_start;
-    int has_subpath;
-    RasterState saves[QW_RASTER_MAX_SAVE];
-    size_t save_depth;
-    size_t applied;
-    size_t skipped;
-    const QwPdfViewDoc *doc;
-    size_t page_index;
-    RasterMask *mask;
-    uint8_t *glyph_mask;
-    uint8_t *text_clip;
-    uint8_t *group_parent[8];
-    uint8_t *group_buffers[8];
-    uint8_t *group_backdrops[8];
-    int group_knockout[8];
-    double group_alpha[8];
-    int group_blend[8];
-    int group_isolated[8];
-    size_t group_depth;
-} RasterCtx;
 
 
 static void qw_raster_mask_release(RasterCtx *ctx) {
@@ -374,7 +313,7 @@ static void qw_raster_blend(RasterCtx *ctx, int x, int y, const double rgb[3],
                          255);
 }
 
-static int qw_raster_push(RasterCtx *ctx, double x, double y) {
+QW_PDF_RASTER_LOCAL int qw_raster_push(RasterCtx *ctx, double x, double y) {
     if (ctx->path_count == ctx->path_capacity) {
         size_t next = ctx->path_capacity == 0u ? 32u : ctx->path_capacity * 2u;
         RasterPoint *grown = (RasterPoint *)realloc(
@@ -574,106 +513,9 @@ fail:
     return 0;
 }
 
-static void qw_raster_text_point(RasterCtx *ctx, const QwPdfRenderMatrix *tm,
-                                 double scale, double origin_x, double fx,
-                                 double fy) {
-    double gx = fx * scale + origin_x;
-    double gy = fy * scale;
-    qw_raster_push(ctx, tm->a * gx + tm->c * gy + tm->e,
-                   tm->b * gx + tm->d * gy + tm->f);
-}
-
-static void qw_raster_text_quad(RasterCtx *ctx, const QwPdfRenderMatrix *tm,
-                                double scale, double origin_x, double cx,
-                                double cy, double ex, double ey,
-                                double *last_x, double *last_y) {
-    double sx = *last_x;
-    double sy = *last_y;
-    int step;
-    for (step = 1; step <= 8; ++step) {
-        double u = (double)step / 8.0;
-        double v = 1.0 - u;
-        double x = v * v * sx + 2.0 * v * u * cx + u * u * ex;
-        double y = v * v * sy + 2.0 * v * u * cy + u * u * ey;
-        qw_raster_text_point(ctx, tm, scale, origin_x, x, y);
-    }
-    *last_x = ex;
-    *last_y = ey;
-}
-
-static void qw_raster_text_contour(RasterCtx *ctx,
-                                   const QwPdfGlyphOutline *outline,
-                                   const QwPdfRenderMatrix *tm, double scale,
-                                   double origin_x, size_t first, size_t last) {
-    size_t start = first, end = last + 1u, i;
-    int pending = 0;
-    double px = 0.0, py = 0.0;
-    double sx, sy, lx, ly;
-
-    /* The point between consecutive off-curve controls is implicit, including
-     * the last/first pair. An all-off-curve contour must visit every control. */
-    if (outline->on_curve[first]) {
-        sx = outline->x[first];
-        sy = outline->y[first];
-        ++start;
-    } else if (outline->on_curve[last]) {
-        sx = outline->x[last];
-        sy = outline->y[last];
-        --end;
-    } else {
-        sx = 0.5 * (outline->x[last] + outline->x[first]);
-        sy = 0.5 * (outline->y[last] + outline->y[first]);
-    }
-    lx = sx;
-    ly = sy;
-    ctx->has_subpath = 1;
-    ctx->subpath_start = ctx->path_count;
-    qw_raster_text_point(ctx, tm, scale, origin_x, sx, sy);
-    for (i = start; i < end; ++i) {
-        double x = outline->x[i];
-        double y = outline->y[i];
-        if (outline->on_curve[i]) {
-            if (pending) {
-                qw_raster_text_quad(ctx, tm, scale, origin_x, px, py, x, y,
-                                    &lx, &ly);
-                pending = 0;
-            } else {
-                qw_raster_text_point(ctx, tm, scale, origin_x, x, y);
-                lx = x;
-                ly = y;
-            }
-        } else {
-            if (pending) {
-                double mx = 0.5 * (px + x);
-                double my = 0.5 * (py + y);
-                qw_raster_text_quad(ctx, tm, scale, origin_x, px, py, mx, my,
-                                    &lx, &ly);
-            }
-            pending = 1;
-            px = x;
-            py = y;
-        }
-    }
-    if (pending) {
-        qw_raster_text_quad(ctx, tm, scale, origin_x, px, py, sx, sy, &lx,
-                            &ly);
-    }
-}
-
-
 static void qw_raster_text_clip_begin(RasterCtx *ctx) {
     if (ctx->text_clip != NULL) return;
     ctx->text_clip = (uint8_t *)calloc((size_t)ctx->width * ctx->height, 1u);
-}
-
-static void qw_raster_close_glyph_contour(RasterCtx *ctx) {
-    if (ctx->path_count > ctx->subpath_start + 1u) {
-        RasterPoint first = ctx->path[ctx->subpath_start];
-        RasterPoint last = ctx->path[ctx->path_count - 1u];
-        if (last.x != first.x || last.y != first.y) {
-            (void)qw_raster_push(ctx, first.x, first.y);
-        }
-    }
 }
 
 /* Use one non-zero mask for painting and clipping. Overlapping strokes add
@@ -738,7 +580,6 @@ static void qw_raster_text(RasterCtx *ctx, const QwPdfRenderOp *op,
     int want_clip;
     double saved_width;
     double saved_stroke[3];
-    double font_matrix[6];
     uint32_t color;
     size_t g;
 
@@ -751,11 +592,6 @@ static void qw_raster_text(RasterCtx *ctx, const QwPdfRenderOp *op,
         return;
     }
     font = &list->fonts[entry->font_index];
-    if (font->is_cff) {
-        size_t i;
-        qw_pdf_cff_font_transform(font->data, font->size, font_matrix);
-        for (i = 0; i < 6u; ++i) font_matrix[i] *= size;
-    }
     mode = (int)entry->mode;
     paint_fill = mode == 0 || mode == 2 || mode == 4 || mode == 6;
     paint_stroke = mode == 1 || mode == 2 || mode == 5 || mode == 6;
@@ -782,83 +618,8 @@ static void qw_raster_text(RasterCtx *ctx, const QwPdfRenderOp *op,
         const QwPdfRenderGlyph *glyph =
             &list->glyphs[entry->glyph_offset + g];
         if (glyph->gid != 0u) {
-            if (font->is_cff) {
-                QwPdfCffGlyph outline;
-                memset(&outline, 0, sizeof(outline));
-                if (qw_pdf_cff_glyph_outline(font->data, font->size,
-                                             glyph->gid, &outline)) {
-                    size_t contour;
-                    size_t first = 0u;
-                    for (contour = 0u; contour < outline.contour_count;
-                         ++contour) {
-                        size_t last = outline.contour_end[contour];
-                        size_t i;
-                        if (last >= outline.count) break;
-                        ctx->has_subpath = 1;
-                        ctx->subpath_start = ctx->path_count;
-                        for (i = first; i <= last; ++i) {
-                            double x = outline.x[i], y = outline.y[i];
-                            qw_raster_text_point(
-                                ctx, &op->data.text.matrix, 1.0, origin_x,
-                                x * font_matrix[0] + y * font_matrix[2] + font_matrix[4],
-                                x * font_matrix[1] + y * font_matrix[3] + font_matrix[5]);
-                        }
-                        if (paint_stroke) qw_raster_close_glyph_contour(ctx);
-                        first = last + 1u;
-                    }
-                }
-                qw_pdf_cff_glyph_free(&outline);
-            } else if (qw_pdf_type1_probe(font->data, font->size)) {
-                /* Type 1 charstrings are already flattened to polylines in
-                 * 1/1000 em units, so only the text scale applies. */
-                QwPdfType1Glyph outline;
-                memset(&outline, 0, sizeof(outline));
-                if (qw_pdf_type1_glyph_outline(font->data, font->size,
-                                               glyph->gid, &outline)) {
-                    size_t contour;
-                    size_t first = 0u;
-                    double scale = size / 1000.0;
-                    for (contour = 0u; contour < outline.contour_count;
-                         ++contour) {
-                        size_t last = outline.contour_end[contour];
-                        size_t i;
-                        if (last >= outline.count) break;
-                        ctx->has_subpath = 1;
-                        ctx->subpath_start = ctx->path_count;
-                        for (i = first; i <= last; ++i) {
-                            qw_raster_text_point(
-                                ctx, &op->data.text.matrix, 1.0, origin_x,
-                                (double)outline.x[i] * scale,
-                                (double)outline.y[i] * scale);
-                        }
-                        if (paint_stroke) qw_raster_close_glyph_contour(ctx);
-                        first = last + 1u;
-                    }
-                }
-                qw_pdf_type1_glyph_free(&outline);
-            } else {
-                QwPdfGlyphOutline outline;
-                double scale = font->units_per_em != 0u
-                                   ? size / (double)font->units_per_em
-                                   : 1.0;
-                memset(&outline, 0, sizeof(outline));
-                if (qw_pdf_glyph_outline(font->data, font->size, glyph->gid,
-                                         &outline)) {
-                    size_t contour;
-                    size_t first = 0u;
-                    for (contour = 0u; contour < outline.contour_count;
-                         ++contour) {
-                        size_t last = outline.contour_end[contour];
-                        if (last >= outline.count) break;
-                        qw_raster_text_contour(ctx, &outline,
-                                               &op->data.text.matrix, scale,
-                                               origin_x, first, last);
-                        if (paint_stroke) qw_raster_close_glyph_contour(ctx);
-                        first = last + 1u;
-                    }
-                }
-                qw_pdf_glyph_outline_free(&outline);
-            }
+            qw_raster_glyph_path(ctx, op, font, glyph, origin_x, size,
+                                 paint_stroke);
             if (want_clip || paint_fill) {
                 qw_raster_text_mask(ctx, op, paint_fill ? rgb : NULL, want_clip);
             }

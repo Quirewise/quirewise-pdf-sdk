@@ -8,6 +8,7 @@
 #include "quirewise/pdf_view/pdf_view.h"
 
 #include "quirewise/pdf/internal/pdf_internal.h"
+#include "pdf_glyph_map.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -6232,34 +6233,9 @@ QwStatus qw_pdf_view_text_run_in_scope(
                     gid = code;
                 }
             }
-        } else if (out_program->is_cff) {
-            char name[64];
-            if (qw_pdf_font_code_glyph_name(doc->document, font, code, name,
-                                            sizeof(name)) == QW_STATUS_OK) {
-                qw_pdf_cff_gid_for_name(out_program->data, out_program->size,
-                                        name, &gid);
-            }
-        } else if (qw_pdf_type1_probe(out_program->data, out_program->size)) {
-            /* Type 1 programs have no cmap: the charstring index is reached
-             * through the glyph name, exactly like the CFF path above. */
-            char name[64];
-            if (qw_pdf_font_code_glyph_name(doc->document, font, code, name,
-                                            sizeof(name)) == QW_STATUS_OK) {
-                qw_pdf_type1_gid_for_name(out_program->data, out_program->size,
-                                          name, &gid);
-            }
         } else {
-            uint32_t unicode = code;
-            if (qw_pdf_font_code_unicode(doc->document, font, code, &unicode) !=
-                QW_STATUS_OK) {
-                unicode = code;
-            }
-            gid = qw_pdf_glyph_gid_for_code(out_program->data,
-                                            out_program->size, unicode);
-            if (gid == 0u && unicode != code) {
-                gid = qw_pdf_glyph_gid_for_code(out_program->data,
-                                                out_program->size, code);
-            }
+            qw_pdf_view_simple_gid(doc->document, font, out_program, code,
+                                   &gid);
         }
         glyphs[i].gid = gid;
         glyphs[i].advance = qw_pdf_view_scope_advance(doc->document, font, code);
