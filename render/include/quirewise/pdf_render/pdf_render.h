@@ -31,7 +31,7 @@ extern "C" {
 #define QUIREWISE_PDF_RENDER_ABI_VERSION 22u
 
 /* Display list version; consumers reject versions they do not know. */
-#define QW_PDF_DISPLAY_LIST_VERSION 20u
+#define QW_PDF_DISPLAY_LIST_VERSION 21u
 
 typedef struct QwPdfRenderMatrix {
     double a;
@@ -79,7 +79,7 @@ typedef struct QwPdfRenderFontEntry {
     int is_cff;
     uint16_t units_per_em;
     char name[64];          /* resource name used for de-duplication */
-    const void *scope;      /* owning view scope */
+    const void *scope;      /* opaque font stream identity, never dereference */
 } QwPdfRenderFontEntry;
 
 /* Resolved glyph: id and advance in 1000/em units. */
@@ -239,7 +239,10 @@ typedef struct QwPdfRenderOp {
             double size;        /* font size in points */
             uint32_t color;     /* 0xAARRGGBB, 0 = default black */
             uint32_t text_index; /* QwPdfDisplayList.texts entry */
-            QwPdfRenderMatrix matrix; /* text matrix Tm at show time */
+            QwPdfRenderMatrix matrix; /* Tm with horizontal scale and rise */
+            double char_spacing; /* Tc, in text space before Tm */
+            double word_spacing; /* Tw, for single-byte space codes */
+            int defer_clip; /* another clipping run follows before ET */
         } text;
         struct {
             double x;           /* unit-square placement in user space */

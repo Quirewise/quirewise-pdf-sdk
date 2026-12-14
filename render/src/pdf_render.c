@@ -35,7 +35,8 @@ typedef struct QwPdfToken {
     QwPdfTokKind kind;
     double number;
     char text[64];
-    uint8_t bytes[512];
+    QwPdfLexer encoded;
+    uint8_t *bytes;
     size_t length;
 } QwPdfToken;
 
@@ -44,6 +45,14 @@ typedef struct QwPdfGraphicsState {
     double fill[3];
     double stroke[3];
     double line_width;
+    double char_spacing;
+    double word_spacing;
+    char font_name[64];
+    double font_size;
+    double leading;
+    double horizontal_scale;
+    double rise;
+    int text_render_mode;
 } QwPdfGraphicsState;
 
 typedef struct QwPdfInterpreter {
@@ -64,25 +73,12 @@ typedef struct QwPdfInterpreter {
     /* text state */
     char pending_name[64];
     int has_pending_name;
-    uint8_t pending_string[512];
-    size_t pending_length;
-    struct {
-        int is_number;
-        double number;
-        uint8_t bytes[512];
-        size_t length;
-    } elements[64];
-    size_t element_count;
-    int in_array;
     QwPdfViewDoc *doc;
     size_t page_index;
-    char font_name[64];
-    double font_size;
     QwPdfRenderMatrix tm;
     QwPdfRenderMatrix tlm;
-    double leading;
     int text_active;
-    int text_render_mode;
+    size_t last_clip_op; /* one-based index within the current BT/ET */
     int oc_hidden;
     /* display list text tables */
     char *strings;
@@ -317,6 +313,8 @@ static int qw_pdf_blend_mode_from_name(const char *name) {
 static void qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
                                 const char *name, const double *color,
                                 size_t color_components);
+static void qw_pdf_paint_color_to_rgb(const double *color, size_t components,
+                                      double rgb[3]);
 
 
 static int qw_pdf_is_space(uint8_t c) {
@@ -352,11 +350,11 @@ static int qw_pdf_hex_digit(uint8_t c) {
     return -1;
 }
 
-static size_t qw_pdf_string_put(QwPdfToken *token, uint8_t byte) {
-    if (token->length < sizeof(token->bytes)) {
-        token->bytes[token->length++] = byte;
-    }
-    return token->length;
+/* The first pass measures the decoded string. Only text-show operators
+ * need the bytes, and their operands can be longer than a short line. */
+static void qw_pdf_string_put(QwPdfToken *token, uint8_t byte) {
+    if (token->bytes != NULL) token->bytes[token->length] = byte;
+    ++token->length;
 }
 
 static void qw_pdf_lexer_string(QwPdfLexer *lexer, QwPdfToken *token) {
@@ -453,8 +451,10 @@ static int qw_pdf_lexer_next(QwPdfLexer *lexer, QwPdfToken *token) {
     }
     c = lexer->data[lexer->pos];
     if (c == '(') {
+        token->encoded = *lexer;
         ++lexer->pos;
         qw_pdf_lexer_string(lexer, token);
+        token->encoded.size = lexer->pos;
         token->kind = QW_PDF_TOK_STRING;
         return 1;
     }
@@ -463,20 +463,18 @@ static int qw_pdf_lexer_next(QwPdfLexer *lexer, QwPdfToken *token) {
             lexer->data[lexer->pos + 1u] == '<') {
             lexer->pos += 2u;
         } else {
+            token->encoded = *lexer;
             ++lexer->pos;
             qw_pdf_lexer_hex(lexer, token);
+            token->encoded.size = lexer->pos;
             token->kind = QW_PDF_TOK_STRING;
             return 1;
         }
         token->kind = QW_PDF_TOK_OTHER;
         return 1;
     }
-    if (c == '>' || c == ')' || c == ']' || c == '{' || c == '}') {
-        ++lexer->pos;
-        token->kind = QW_PDF_TOK_OTHER;
-        return 1;
-    }
-    if (c == '[') {
+    if (c == '>' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}') {
+        token->text[0] = (char)c;
         ++lexer->pos;
         token->kind = QW_PDF_TOK_OTHER;
         return 1;
@@ -709,6 +707,20 @@ static QwPdfRenderMatrix qw_pdf_translate(double tx, double ty) {
     return matrix;
 }
 
+static void qw_pdf_advance_text(QwPdfInterpreter *interpreter, double tx) {
+    /* Displacements follow the text baseline, including its scale/rotation. */
+    tx *= interpreter->state.horizontal_scale;
+    interpreter->tm.e += tx * interpreter->tm.a;
+    interpreter->tm.f += tx * interpreter->tm.b;
+}
+
+/* Apply Tz and Ts in text space. Tm and the line matrix stay unmodified. */
+static QwPdfRenderMatrix qw_pdf_text_placement(const QwPdfInterpreter *interpreter) {
+    QwPdfRenderMatrix adjust = qw_pdf_translate(0.0, interpreter->state.rise);
+    adjust.a = interpreter->state.horizontal_scale;
+    return qw_pdf_multiply(adjust, interpreter->tm);
+}
+
 static int qw_pdf_ensure_text_capacity(QwPdfInterpreter *interpreter) {
     if (interpreter->text_count < interpreter->text_capacity) {
         return 1;
@@ -732,12 +744,21 @@ static int qw_pdf_ensure_text_capacity(QwPdfInterpreter *interpreter) {
 static int qw_pdf_append_string(QwPdfInterpreter *interpreter,
                                 const char *text, size_t length,
                                 uint32_t *out_offset, uint32_t *out_length) {
-    size_t needed = interpreter->strings_size + length;
+    size_t needed;
+    if (length > UINT32_MAX - interpreter->strings_size) {
+        interpreter->stop = 1;
+        return 0;
+    }
+    needed = interpreter->strings_size + length;
     if (needed > interpreter->strings_capacity) {
         size_t next = interpreter->strings_capacity == 0u
                           ? 256u
                           : interpreter->strings_capacity;
         while (next < needed) {
+            if (next > SIZE_MAX / 2u) {
+                next = needed;
+                break;
+            }
             next *= 2u;
         }
         {
@@ -764,18 +785,19 @@ static void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
 
 
 static uint32_t qw_pdf_render_font_index(QwPdfInterpreter *interpreter,
-                                         const QwPdfViewScope *scope,
                                          const char *font_name,
                                          const QwPdfViewFontProgram *program) {
     size_t i;
     QwPdfRenderFontEntry *grown;
-    if (interpreter->doc == NULL || scope == NULL || font_name == NULL) {
+    if (interpreter->doc == NULL || program->data == NULL || font_name == NULL) {
         return UINT32_MAX;
     }
+    /* Form scopes are temporary and their addresses can be reused. The
+     * view caches each font stream for the lifetime of this document. */
     for (i = 0u; i < interpreter->font_count; ++i) {
         if (interpreter->fonts[i].data != NULL &&
             strcmp(interpreter->fonts[i].name, font_name) == 0 &&
-            interpreter->fonts[i].scope == (const void *)scope) {
+            interpreter->fonts[i].scope == program->data) {
             return (uint32_t)i;
         }
     }
@@ -802,7 +824,7 @@ static uint32_t qw_pdf_render_font_index(QwPdfInterpreter *interpreter,
         entry->is_cff = program->is_cff;
         entry->units_per_em = program->units_per_em;
         snprintf(entry->name, sizeof(entry->name), "%.63s", font_name);
-        entry->scope = (const void *)scope;
+        entry->scope = program->data;
     }
     ++interpreter->font_count;
     return (uint32_t)(interpreter->font_count - 1u);
@@ -836,7 +858,8 @@ static int qw_pdf_render_append_glyphs(QwPdfInterpreter *interpreter,
 
 static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes,
                              size_t length) {
-    char utf8[1024];
+    char local_utf8[1024];
+    char *utf8 = local_utf8;
     size_t length_utf8 = 0u;
     size_t i;
     uint32_t text_offset = 0u;
@@ -857,13 +880,12 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
     }
     {
         int is_type3 = 0;
-        if (interpreter->doc != NULL && interpreter->font_name[0] != '\0' &&
+        if (interpreter->doc != NULL && interpreter->state.font_name[0] != '\0' &&
             qw_pdf_view_font_is_type3(interpreter->doc, interpreter->page_index,
-                                      interpreter->font_name,
+                                      interpreter->state.font_name,
                                       &is_type3) == QW_STATUS_OK &&
             is_type3) {
-            double size = interpreter->font_size > 0.0 ? interpreter->font_size
-                                                       : 10.0;
+            double size = interpreter->state.font_size;
             double offset = 0.0;
             size_t code_index;
             for (code_index = 0u; code_index < length; ++code_index) {
@@ -873,16 +895,19 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
                 QwPdfRenderMatrix size_matrix;
                 QwPdfRenderMatrix text_matrix;
                 QwPdfRenderMatrix matrix;
-                QwPdfRenderMatrix saved_ctm;
                 uint16_t advance = 0u;
                 memset(&glyph, 0, sizeof(glyph));
-                if (interpreter->text_render_mode == 3) {
+                if (interpreter->state.text_render_mode == 3) {
                     glyph.content = NULL;
                     glyph.size = 0u;
-                } else if (qw_pdf_view_type3_glyph(interpreter->doc,
+                } else if (interpreter->depth < QW_PDF_MAX_DEPTH &&
+                           qw_pdf_view_type3_glyph(interpreter->doc,
                                             interpreter->page_index,
-                                            interpreter->font_name, code,
+                                            interpreter->state.font_name, code,
                                             &glyph) == QW_STATUS_OK) {
+                    QwPdfRenderMatrix saved_tm = interpreter->tm;
+                    QwPdfRenderMatrix saved_tlm = interpreter->tlm;
+                    size_t saved_clip_op = interpreter->last_clip_op;
                     font_matrix.a = glyph.has_matrix ? glyph.matrix[0] : 0.001;
                     font_matrix.b = glyph.has_matrix ? glyph.matrix[1] : 0.0;
                     font_matrix.c = glyph.has_matrix ? glyph.matrix[2] : 0.0;
@@ -896,29 +921,41 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
                     size_matrix.e = 0.0;
                     size_matrix.f = 0.0;
                     text_matrix = qw_pdf_multiply(
-                        qw_pdf_translate(offset, 0.0), interpreter->tm);
+                        qw_pdf_translate(offset, 0.0), qw_pdf_text_placement(interpreter));
                     matrix = qw_pdf_multiply(font_matrix, size_matrix);
                     matrix = qw_pdf_multiply(matrix, text_matrix);
                     matrix = qw_pdf_multiply(matrix, interpreter->state.ctm);
-                    saved_ctm = interpreter->state.ctm;
+                    /* A CharProc has its own graphics state and may itself
+                     * contain text. Keep the outer text object intact. */
+                    (void)qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_SAVE);
+                    interpreter->stack[interpreter->depth++] = interpreter->state;
                     interpreter->state.ctm = matrix;
+                    interpreter->text_active = 0;
+                    interpreter->last_clip_op = 0u;
                     qw_pdf_interpret_stream(interpreter, glyph.content,
                                             glyph.size);
-                    interpreter->state.ctm = saved_ctm;
+                    interpreter->tm = saved_tm;
+                    interpreter->tlm = saved_tlm;
+                    interpreter->text_active = 1;
+                    interpreter->last_clip_op = saved_clip_op;
+                    interpreter->state = interpreter->stack[--interpreter->depth];
+                    (void)qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_RESTORE);
                     if (interpreter->stop) {
                         break;
                     }
                 }
                 if (qw_pdf_view_font_advance(interpreter->doc,
                                              interpreter->page_index,
-                                             interpreter->font_name, code,
+                                             interpreter->state.font_name, code,
                                              &advance) == QW_STATUS_OK) {
                     offset += (double)advance / 1000.0 * size;
                 } else {
                     offset += 0.5 * size;
                 }
+                offset += interpreter->state.char_spacing;
+                if (code == 32u) offset += interpreter->state.word_spacing;
             }
-            interpreter->tm.e += offset;
+            qw_pdf_advance_text(interpreter, offset);
             return;
         }
     }
@@ -933,11 +970,10 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
         if (qw_pdf_view_text_run_in_scope(
                 interpreter->doc,
                 interpreter->scopes[interpreter->scope_depth - 1u],
-                interpreter->font_name, bytes, length, &program, &glyphs,
+                interpreter->state.font_name, bytes, length, &program, &glyphs,
                 &count) == QW_STATUS_OK) {
             run_font_index = qw_pdf_render_font_index(
-                interpreter, interpreter->scopes[interpreter->scope_depth - 1u],
-                interpreter->font_name, &program);
+                interpreter, interpreter->state.font_name, &program);
             if (qw_pdf_render_append_glyphs(interpreter, glyphs, count,
                                             &run_glyph_offset)) {
                 run_glyph_count = (uint32_t)count;
@@ -945,7 +981,14 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
             free(glyphs);
         }
     }
-    for (i = 0u; i < length && length_utf8 + 2u < sizeof(utf8); ++i) {
+    if (length > sizeof(local_utf8) / 2u) {
+        utf8 = (char *)malloc(length * 2u);
+        if (utf8 == NULL) {
+            interpreter->stop = 1;
+            return;
+        }
+    }
+    for (i = 0u; i < length; ++i) {
         uint8_t byte = bytes[i];
         if (byte < 0x20u && byte != 0x09u) {
             continue;
@@ -957,16 +1000,16 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
             utf8[length_utf8++] = (char)(0x80u | (byte & 0x3Fu));
         }
     }
-    if (length_utf8 == 0u && run_glyph_count == 0u) {
-        return;
-    }
-    if (!qw_pdf_append_string(interpreter, utf8, length_utf8, &text_offset,
+    if ((length_utf8 == 0u && run_glyph_count == 0u) ||
+        !qw_pdf_append_string(interpreter, utf8, length_utf8, &text_offset,
                               &text_length)) {
+        if (utf8 != local_utf8) free(utf8);
         return;
     }
-    if (interpreter->font_name[0] != '\0') {
-        qw_pdf_append_string(interpreter, interpreter->font_name,
-                             strlen(interpreter->font_name), &font_offset,
+    if (utf8 != local_utf8) free(utf8);
+    if (interpreter->state.font_name[0] != '\0') {
+        qw_pdf_append_string(interpreter, interpreter->state.font_name,
+                             strlen(interpreter->state.font_name), &font_offset,
                              &font_length);
     }
     qw_pdf_append_string(interpreter, (const char *)bytes, length,
@@ -984,7 +1027,7 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
     entry->font_length = font_length;
     entry->raw_offset = raw_offset;
     entry->raw_length = raw_length;
-    entry->mode = (uint8_t)interpreter->text_render_mode;
+    entry->mode = (uint8_t)interpreter->state.text_render_mode;
     entry->stroke_color = 0xFF000000u |
                           ((uint32_t)(interpreter->state.stroke[0] * 255.0) &
                            0xFFu) << 16 |
@@ -1004,13 +1047,23 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
             ((uint32_t)(interpreter->state.fill[0] * 255.0) & 0xFFu) << 16 |
             ((uint32_t)(interpreter->state.fill[1] * 255.0) & 0xFFu) << 8 |
             ((uint32_t)(interpreter->state.fill[2] * 255.0) & 0xFFu);
-    op->data.text.x = interpreter->tm.e;
-    op->data.text.y = interpreter->tm.f;
-    op->data.text.size =
-        interpreter->font_size > 0.0 ? interpreter->font_size : 10.0;
+    op->data.text.matrix = qw_pdf_text_placement(interpreter);
+    op->data.text.x = op->data.text.matrix.e;
+    op->data.text.y = op->data.text.matrix.f;
+    op->data.text.size = interpreter->state.font_size;
     op->data.text.color = color;
     op->data.text.text_index = (uint32_t)interpreter->text_count;
-    op->data.text.matrix = interpreter->tm;
+    if (entry->mode >= 4u && entry->mode <= 7u && run_glyph_count != 0u &&
+        run_font_index != UINT32_MAX) {
+        /* Accumulate all clipping runs in this text object. Index the op
+         * rather than retaining its address across display-list growth. */
+        if (interpreter->last_clip_op != 0u) {
+            interpreter->ops[interpreter->last_clip_op - 1u].data.text.defer_clip = 1;
+        }
+        interpreter->last_clip_op = interpreter->op_count;
+    }
+    op->data.text.char_spacing = interpreter->state.char_spacing;
+    op->data.text.word_spacing = interpreter->state.word_spacing;
     ++interpreter->text_count;
     {
         double advance = 0.0;
@@ -1019,13 +1072,56 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
             width_status = qw_pdf_view_text_width_in_scope(
                 interpreter->doc,
                 interpreter->scopes[interpreter->scope_depth - 1u],
-                interpreter->font_name, op->data.text.size, bytes, length,
+                interpreter->state.font_name, 1000.0, bytes, length,
                 &advance);
         }
-        if (width_status == QW_STATUS_OK) {
-            interpreter->tm.e += advance;
+        size_t codes = run_glyph_count != 0u ? run_glyph_count : length;
+        if (width_status != QW_STATUS_OK) {
+            advance = 0.5 * op->data.text.size * (double)codes;
         } else {
-            interpreter->tm.e += 0.5 * op->data.text.size * (double)length_utf8;
+            advance = advance / 1000.0 * op->data.text.size;
+        }
+        advance += (double)codes * interpreter->state.char_spacing;
+        if (codes == length && interpreter->state.word_spacing != 0.0) {
+            for (i = 0u; i < length; ++i) {
+                if (bytes[i] == 32u) advance += interpreter->state.word_spacing;
+            }
+        }
+        qw_pdf_advance_text(interpreter, advance);
+    }
+}
+
+static void qw_pdf_show_token(QwPdfInterpreter *interpreter, QwPdfToken *token) {
+    uint8_t local[512];
+    QwPdfToken decoded = {0};
+    QwPdfLexer input = token->encoded;
+    if (token->length == 0u) return;
+    if (token->length > SIZE_MAX / 2u || token->length > UINT32_MAX) {
+        interpreter->stop = 1;
+        return;
+    }
+    decoded.bytes = token->length <= sizeof(local) ? local :
+                    (uint8_t *)malloc(token->length);
+    if (decoded.bytes == NULL) {
+        interpreter->stop = 1;
+        return;
+    }
+    if (input.data[input.pos++] == '(') qw_pdf_lexer_string(&input, &decoded);
+    else qw_pdf_lexer_hex(&input, &decoded);
+    qw_pdf_show_text(interpreter, decoded.bytes, decoded.length);
+    if (decoded.bytes != local) free(decoded.bytes);
+}
+
+/* Replay only arrays consumed by TJ. Keep a slice of the stream instead of
+ * truncating long, finely kerned lines to a fixed number of operands. */
+static void qw_pdf_show_array(QwPdfInterpreter *interpreter, QwPdfLexer array) {
+    QwPdfToken item;
+    double size = interpreter->state.font_size;
+    while (!interpreter->stop && qw_pdf_lexer_next(&array, &item)) {
+        if (item.kind == QW_PDF_TOK_NUMBER) {
+            qw_pdf_advance_text(interpreter, -item.number / 1000.0 * size);
+        } else if (item.kind == QW_PDF_TOK_STRING) {
+            qw_pdf_show_token(interpreter, &item);
         }
     }
 }
@@ -1051,126 +1147,85 @@ static int qw_pdf_ensure_image_capacity(QwPdfInterpreter *interpreter) {
     return 1;
 }
 
+static void qw_pdf_emit_image_entry(QwPdfInterpreter *interpreter,
+                                    const QwPdfViewImage *source) {
+    QwPdfRenderImageEntry *entry;
+    QwPdfRenderOp *op;
+    if (!source->visible) return;
+    if (source->data == NULL || source->size == 0u) {
+        return;
+    }
+    if (!qw_pdf_ensure_image_capacity(interpreter)) {
+        return;
+    }
+    entry = &interpreter->images[interpreter->image_count];
+    memset(entry, 0, sizeof(*entry));
+    entry->data = (const uint8_t *)malloc(source->size);
+    if (entry->data == NULL) {
+        interpreter->stop = 1;
+        return;
+    }
+    memcpy((void *)entry->data, source->data, source->size);
+    entry->size = source->size;
+    entry->media_type = qw_pdf_render_strdup(source->media_type);
+    entry->width = source->width;
+    entry->height = source->height;
+    entry->bits_per_component = source->bits_per_component;
+    entry->color_components = source->color_components;
+    entry->has_decode = source->has_decode;
+    memcpy(entry->decode, source->decode, sizeof(entry->decode));
+    entry->flip_x = interpreter->state.ctm.a < 0.0 ? 1 : 0;
+    entry->flip_y = interpreter->state.ctm.d < 0.0 ? 1 : 0;
+    if (source->mask != NULL && source->mask_size > 0u) {
+        uint8_t *mask_copy = (uint8_t *)malloc(source->mask_size);
+        if (mask_copy != NULL) {
+            memcpy(mask_copy, source->mask, source->mask_size);
+            entry->mask = mask_copy;
+            entry->mask_size = source->mask_size;
+            entry->mask_width = source->mask_width;
+            entry->mask_height = source->mask_height;
+        }
+    }
+    op = qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_IMAGE);
+    if (op == NULL) {
+        free((void *)entry->data);
+        free((void *)entry->media_type);
+        free((void *)entry->mask);
+        return;
+    }
+    op->data.image.x = 0.0;
+    op->data.image.y = 0.0;
+    op->data.image.width = 1.0;
+    op->data.image.height = 1.0;
+    op->data.image.image_index = (uint32_t)interpreter->image_count;
+    ++interpreter->image_count;
+}
+
 static void qw_pdf_emit_image(QwPdfInterpreter *interpreter,
                               const char *name) {
     size_t i;
-
-    if (interpreter->page_images == NULL || name == NULL ||
-        name[0] == '\0') {
-        return;
-    }
-    for (i = 0u; i < interpreter->page_images->count; ++i) {
-        const QwPdfViewImage *source = &interpreter->page_images->items[i];
-        QwPdfRenderImageEntry *entry;
-        QwPdfRenderOp *op;
-
-        if (!source->visible) {
-            continue;
-        }
-        if (source->name == NULL || strcmp(source->name, name) != 0) {
-            continue;
-        }
-        if (source->data == NULL || source->size == 0u) {
-            return;
-        }
-        if (!qw_pdf_ensure_image_capacity(interpreter)) {
-            return;
-        }
-        entry = &interpreter->images[interpreter->image_count];
-        memset(entry, 0, sizeof(*entry));
-        entry->data = (const uint8_t *)malloc(source->size);
-        if (entry->data == NULL) {
-            interpreter->stop = 1;
-            return;
-        }
-        memcpy((void *)entry->data, source->data, source->size);
-        entry->size = source->size;
-        entry->media_type = qw_pdf_render_strdup(source->media_type);
-        entry->width = source->width;
-        entry->height = source->height;
-        entry->bits_per_component = source->bits_per_component;
-        entry->color_components = source->color_components;
-        entry->mask = NULL;
-        entry->mask_size = 0u;
-        entry->mask_width = 0u;
-        entry->mask_height = 0u;
-        entry->has_decode = source->has_decode;
-        memcpy(entry->decode, source->decode, sizeof(entry->decode));
-        entry->flip_x = interpreter->state.ctm.a < 0.0 ? 1 : 0;
-        entry->flip_y = interpreter->state.ctm.d < 0.0 ? 1 : 0;
-        if (source->mask != NULL && source->mask_size > 0u) {
-            uint8_t *mask_copy = (uint8_t *)malloc(source->mask_size);
-            if (mask_copy != NULL) {
-                memcpy(mask_copy, source->mask, source->mask_size);
-                entry->mask = mask_copy;
-                entry->mask_size = source->mask_size;
-                entry->mask_width = source->mask_width;
-                entry->mask_height = source->mask_height;
+    if (name == NULL || name[0] == '\0') return;
+    /* A form can shadow a page XObject with the same resource name. The
+     * view's child scope already handles forms without a Resources dict. */
+    if (interpreter->scope_depth <= 1u && interpreter->page_images != NULL) {
+        for (i = 0u; i < interpreter->page_images->count; ++i) {
+            const QwPdfViewImage *source = &interpreter->page_images->items[i];
+            if (source->name != NULL && strcmp(source->name, name) == 0) {
+                qw_pdf_emit_image_entry(interpreter, source);
+                return;
             }
         }
-        op = qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_IMAGE);
-        if (op == NULL) {
-            free((void *)entry->data);
-            free((void *)entry->media_type);
-            return;
-        }
-        op->data.image.x = 0.0;
-        op->data.image.y = 0.0;
-        op->data.image.width = 1.0;
-        op->data.image.height = 1.0;
-        op->data.image.image_index = (uint32_t)interpreter->image_count;
-        ++interpreter->image_count;
-        return;
     }
     if (interpreter->doc != NULL && interpreter->scope_depth > 0u) {
         QwPdfViewImage image;
-        QwPdfRenderImageEntry *entry;
-        QwPdfRenderOp *op;
-        QwStatus status = qw_pdf_view_image_in_scope(
-            interpreter->doc,
-            interpreter->scopes[interpreter->scope_depth - 1u], name, &image);
-        if (status != QW_STATUS_OK) {
-            return;
-        }
-        if (!image.visible) {
+        if (qw_pdf_view_image_in_scope(
+                interpreter->doc, interpreter->scopes[interpreter->scope_depth - 1u],
+                name, &image) == QW_STATUS_OK) {
+            qw_pdf_emit_image_entry(interpreter, &image);
             qw_pdf_view_image_free(&image);
-            return;
         }
-        if (!qw_pdf_ensure_image_capacity(interpreter)) {
-            qw_pdf_view_image_free(&image);
-            return;
-        }
-        entry = &interpreter->images[interpreter->image_count];
-        memset(entry, 0, sizeof(*entry));
-        entry->data = (const uint8_t *)malloc(image.size);
-        if (entry->data == NULL) {
-            qw_pdf_view_image_free(&image);
-            interpreter->stop = 1;
-            return;
-        }
-        memcpy((void *)entry->data, image.data, image.size);
-        entry->size = image.size;
-        entry->media_type = qw_pdf_render_strdup(image.media_type);
-        entry->width = image.width;
-        entry->height = image.height;
-        entry->bits_per_component = image.bits_per_component;
-        entry->color_components = image.color_components;
-        qw_pdf_view_image_free(&image);
-        op = qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_IMAGE);
-        if (op == NULL) {
-            free((void *)entry->data);
-            free((void *)entry->media_type);
-            return;
-        }
-        op->data.image.x = 0.0;
-        op->data.image.y = 0.0;
-        op->data.image.width = 1.0;
-        op->data.image.height = 1.0;
-        op->data.image.image_index = (uint32_t)interpreter->image_count;
-        ++interpreter->image_count;
     }
 }
-
 
 static void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
                                     const uint8_t *data, size_t size);
@@ -1266,6 +1321,7 @@ static void qw_pdf_emit_form(QwPdfInterpreter *interpreter,
         }
         --interpreter->form_depth;
         interpreter->state = interpreter->stack[--interpreter->depth];
+        (void)qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_RESTORE);
         return;
     }
 }
@@ -1273,22 +1329,16 @@ static void qw_pdf_emit_form(QwPdfInterpreter *interpreter,
 static void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
                                     const uint8_t *data, size_t size) {
     QwPdfLexer lexer;
+    QwPdfLexer array = {0};
+    QwPdfToken pending = {0};
     QwPdfToken token;
+    size_t entry_depth = interpreter->depth;
 
     lexer.data = data;
     lexer.size = size;
     lexer.pos = 0u;
     while (!interpreter->stop && qw_pdf_lexer_next(&lexer, &token)) {
         if (token.kind == QW_PDF_TOK_NUMBER) {
-            if (interpreter->in_array) {
-                if (interpreter->element_count < 64u) {
-                    interpreter->elements[interpreter->element_count].is_number = 1;
-                    interpreter->elements[interpreter->element_count].number =
-                        token.number;
-                    ++interpreter->element_count;
-                }
-                continue;
-            }
             if (interpreter->operand_count < QW_PDF_MAX_OPERANDS) {
                 interpreter->operands[interpreter->operand_count++] =
                     token.number;
@@ -1306,33 +1356,19 @@ static void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
             continue;
         }
         if (token.kind == QW_PDF_TOK_STRING) {
-            if (interpreter->in_array) {
-                if (interpreter->element_count < 64u) {
-                    size_t copy = token.length;
-                    if (copy > sizeof(interpreter->elements[0].bytes)) {
-                        copy = sizeof(interpreter->elements[0].bytes);
-                    }
-                    memcpy(interpreter->elements[interpreter->element_count].bytes,
-                           token.bytes, copy);
-                    interpreter->elements[interpreter->element_count].is_number = 0;
-                    interpreter->elements[interpreter->element_count].length = copy;
-                    ++interpreter->element_count;
-                }
-            } else {
-                if (token.length <= sizeof(interpreter->pending_string)) {
-                    memcpy(interpreter->pending_string, token.bytes,
-                           token.length);
-                    interpreter->pending_length = token.length;
-                }
-            }
+            pending = token;
             continue;
         }
         if (token.kind == QW_PDF_TOK_OTHER) {
-            if (strcmp(token.text, "[") == 0) {
-                interpreter->in_array = 1;
-                interpreter->element_count = 0u;
-            } else if (strcmp(token.text, "]") == 0) {
-                interpreter->in_array = 0;
+            if (token.text[0] == '[') {
+                size_t depth = 1u;
+                array = lexer;
+                while (depth != 0u && qw_pdf_lexer_next(&lexer, &token)) {
+                    if (token.kind != QW_PDF_TOK_OTHER) continue;
+                    if (token.text[0] == '[') ++depth;
+                    if (token.text[0] == ']') --depth;
+                }
+                array.size = lexer.pos - 1u;
             }
             continue;
         }
@@ -1345,7 +1381,7 @@ static void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
                 (void)qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_SAVE);
             }
         } else if (strcmp(token.text, "Q") == 0) {
-            if (interpreter->depth > 0u) {
+            if (interpreter->depth > entry_depth) {
                 interpreter->state = interpreter->stack[--interpreter->depth];
                 (void)qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_RESTORE);
             }
@@ -1426,6 +1462,7 @@ static void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
                 --interpreter->oc_hidden;
             }
         } else if (strcmp(token.text, "BT") == 0) {
+            interpreter->last_clip_op = 0u;
             interpreter->text_active = 1;
             interpreter->tm = qw_pdf_identity();
             interpreter->tlm = interpreter->tm;
@@ -1436,13 +1473,13 @@ static void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
             if (interpreter->has_pending_name &&
                 qw_pdf_operand(interpreter, 0u, &font_size)) {
                 size_t name_length = strlen(interpreter->pending_name);
-                if (name_length >= sizeof(interpreter->font_name)) {
-                    name_length = sizeof(interpreter->font_name) - 1u;
+                if (name_length >= sizeof(interpreter->state.font_name)) {
+                    name_length = sizeof(interpreter->state.font_name) - 1u;
                 }
-                memcpy(interpreter->font_name, interpreter->pending_name,
+                memcpy(interpreter->state.font_name, interpreter->pending_name,
                        name_length);
-                interpreter->font_name[name_length] = '\0';
-                interpreter->font_size = font_size;
+                interpreter->state.font_name[name_length] = '\0';
+                interpreter->state.font_size = font_size;
             }
         } else if (strcmp(token.text, "Td") == 0 ||
                    strcmp(token.text, "TD") == 0) {
@@ -1454,7 +1491,7 @@ static void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
                                     interpreter->tlm);
                 interpreter->tm = interpreter->tlm;
                 if (strcmp(token.text, "TD") == 0) {
-                    interpreter->leading = -ty;
+                    interpreter->state.leading = -ty;
                 }
             }
         } else if (strcmp(token.text, "Tm") == 0) {
@@ -1475,69 +1512,59 @@ static void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
             }
         } else if (strcmp(token.text, "T*") == 0) {
             interpreter->tlm =
-                qw_pdf_multiply(qw_pdf_translate(0.0, -interpreter->leading),
+                qw_pdf_multiply(qw_pdf_translate(0.0, -interpreter->state.leading),
                                 interpreter->tlm);
             interpreter->tm = interpreter->tlm;
         } else if (strcmp(token.text, "TL") == 0) {
             double leading = 0.0;
             if (qw_pdf_operand(interpreter, 0u, &leading)) {
-                interpreter->leading = leading;
+                interpreter->state.leading = leading;
             }
+        } else if (strcmp(token.text, "Tz") == 0) {
+            double percent;
+            if (qw_pdf_operand(interpreter, 0u, &percent)) {
+                interpreter->state.horizontal_scale = percent / 100.0;
+            }
+        } else if (strcmp(token.text, "Ts") == 0) {
+            qw_pdf_operand(interpreter, 0u, &interpreter->state.rise);
+        } else if (strcmp(token.text, "Tc") == 0) {
+            qw_pdf_operand(interpreter, 0u, &interpreter->state.char_spacing);
+        } else if (strcmp(token.text, "Tw") == 0) {
+            qw_pdf_operand(interpreter, 0u, &interpreter->state.word_spacing);
         } else if (strcmp(token.text, "Tj") == 0) {
-            qw_pdf_show_text(interpreter, interpreter->pending_string,
-                             interpreter->pending_length);
+            qw_pdf_show_token(interpreter, &pending);
         } else if (strcmp(token.text, "TJ") == 0) {
-            size_t element;
-            double font_size = interpreter->font_size > 0.0
-                                   ? interpreter->font_size
-                                   : 10.0;
-            for (element = 0u; element < interpreter->element_count;
-                 ++element) {
-                if (interpreter->elements[element].is_number) {
-                    interpreter->tm.e -= interpreter->elements[element].number /
-                                         1000.0 * font_size;
-                } else {
-                    qw_pdf_show_text(interpreter,
-                                     interpreter->elements[element].bytes,
-                                     interpreter->elements[element].length);
-                }
-            }
+            qw_pdf_show_array(interpreter, array);
         } else if (strcmp(token.text, "'") == 0) {
             interpreter->tlm =
-                qw_pdf_multiply(qw_pdf_translate(0.0, -interpreter->leading),
+                qw_pdf_multiply(qw_pdf_translate(0.0, -interpreter->state.leading),
                                 interpreter->tlm);
             interpreter->tm = interpreter->tlm;
-            qw_pdf_show_text(interpreter, interpreter->pending_string,
-                             interpreter->pending_length);
+            qw_pdf_show_token(interpreter, &pending);
         } else if (strcmp(token.text, "\"") == 0) {
-            double word_spacing = 0.0;
-            double char_spacing = 0.0;
-            (void)qw_pdf_operand(interpreter, 2u, &word_spacing);
-            (void)qw_pdf_operand(interpreter, 1u, &char_spacing);
+            qw_pdf_operand(interpreter, 1u, &interpreter->state.word_spacing);
+            qw_pdf_operand(interpreter, 0u, &interpreter->state.char_spacing);
             interpreter->tlm =
-                qw_pdf_multiply(qw_pdf_translate(0.0, -interpreter->leading),
+                qw_pdf_multiply(qw_pdf_translate(0.0, -interpreter->state.leading),
                                 interpreter->tlm);
             interpreter->tm = interpreter->tlm;
-            qw_pdf_show_text(interpreter, interpreter->pending_string,
-                             interpreter->pending_length);
+            qw_pdf_show_token(interpreter, &pending);
         } else if (strcmp(token.text, "scn") == 0 ||
-                   strcmp(token.text, "SCN") == 0) {
-            if (interpreter->has_pending_name) {
-                qw_pdf_emit_pattern(interpreter, interpreter->pending_name,
-                                    interpreter->operands,
-                                    interpreter->operand_count);
-            } else {
-                interpreter->current_pattern = -1;
-            }
-        } else if (strcmp(token.text, "g") == 0 ||
-                   strcmp(token.text, "G") == 0 ||
-                   strcmp(token.text, "rg") == 0 ||
-                   strcmp(token.text, "RG") == 0 ||
-                   strcmp(token.text, "k") == 0 ||
-                   strcmp(token.text, "K") == 0 ||
+                   strcmp(token.text, "SCN") == 0 ||
                    strcmp(token.text, "sc") == 0 ||
                    strcmp(token.text, "SC") == 0) {
-            interpreter->current_pattern = -1;
+            size_t count = interpreter->operand_count;
+            if (token.text[2] != '\0' && interpreter->has_pending_name) {
+                qw_pdf_emit_pattern(interpreter, interpreter->pending_name,
+                                    interpreter->operands, count);
+            } else if (count == 1u || count == 3u || count == 4u) {
+                /* Numeric device components, including ICC alternate values. */
+                double rgb[3];
+                qw_pdf_paint_color_to_rgb(interpreter->operands, count, rgb);
+                interpreter->current_pattern = -1;
+                qw_pdf_set_color(interpreter, token.text[0] == 's',
+                                 rgb[0], rgb[1], rgb[2]);
+            }
         } else if (strcmp(token.text, "gs") == 0) {
             if (interpreter->has_pending_name && interpreter->doc != NULL &&
                 interpreter->scope_depth > 0u) {
@@ -1882,7 +1909,7 @@ static void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
         } else if (strcmp(token.text, "Tr") == 0) {
             double mode;
             if (qw_pdf_operand(interpreter, 0u, &mode)) {
-                interpreter->text_render_mode = (int)mode;
+                interpreter->state.text_render_mode = (int)mode;
             }
         } else if (strcmp(token.text, "W") == 0 ||
                    strcmp(token.text, "W*") == 0) {
@@ -1907,11 +1934,14 @@ static void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
         }
         interpreter->operand_count = 0u;
         interpreter->has_pending_name = 0;
-        interpreter->pending_length = 0u;
+        pending.length = 0u;
         interpreter->pending_name[0] = '\0';
-        if (!interpreter->in_array) {
-            interpreter->element_count = 0u;
-        }
+        array.size = 0u;
+    }
+    /* A nested stream must leave its caller's save frame on top. */
+    while (interpreter->depth > entry_depth) {
+        interpreter->state = interpreter->stack[--interpreter->depth];
+        (void)qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_RESTORE);
     }
 }
 
@@ -2064,6 +2094,8 @@ static int qw_pdf_interpret(QwPdfInterpreter *interpreter,
     memcpy(interpreter->state.stroke, interpreter->state.fill,
            sizeof(interpreter->state.stroke));
     interpreter->state.line_width = 1.0;
+    interpreter->state.font_size = 10.0;
+    interpreter->state.horizontal_scale = 1.0;
     qw_pdf_interpret_stream(interpreter, data, size);
     return interpreter->stop ? 0 : 1;
 }

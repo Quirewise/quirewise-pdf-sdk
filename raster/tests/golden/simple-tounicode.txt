@@ -1,1 +1,1 @@
-raster w=595 h=842 nonbg=453 bbox=58,72,178,86 avg=0,0,0 skipped=0
+raster w=595 h=842 nonbg=865 bbox=57,72,179,87 avg=86,86,86 skipped=0

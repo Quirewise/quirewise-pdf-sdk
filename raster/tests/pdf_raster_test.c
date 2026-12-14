@@ -385,12 +385,14 @@ static void test_image(void) {
     CHECK(qw_pdf_raster_page(doc, 0u, &options, &image) == QW_STATUS_OK,
           "image page rasterizes");
     CHECK(image.ops_skipped == 0u, "image op is applied");
-    red = pixel_at(&image, 2, 5);
-    green = pixel_at(&image, 7, 5);
+    red = pixel_at(&image, 2, 2);
+    green = pixel_at(&image, 7, 2);
     CHECK(red[0] > 200 && red[1] < 80 && red[2] < 80,
           "image left half is red");
     CHECK(green[1] > 200 && green[0] < 80 && green[2] < 80,
           "image right half is green");
+    CHECK(pixel_at(&image, 2, 5)[2] > 200 && is_white(pixel_at(&image, 7, 5)),
+          "the second scanline is blue and white");
     qw_pdf_raster_image_free(&image);
     qw_pdf_view_close(doc);
 }
@@ -695,6 +697,109 @@ static void test_cff_text(void) {
 }
 
 
+/* The first row paints the glyphs, the second uses them as a clipping path.
+ * The embedded test font has overlapping strokes, a reversed counter,
+ * a contour of four off-curve points and a 0.12-pixel horizontal stem. */
+static void test_text_run_regressions(void) {
+    static const struct {
+        const char *name;
+        const char *expectation;
+        size_t count;
+        struct { int x, y, value; } samples[6];
+    } cases[] = {
+        {"clip-runs.pdf", "TJ and Tj contribute to the same text clip", 3,
+         {{15, 20, 0}, {35, 20, 0}, {75, 20, 0}}},
+        {"glyph-position.pdf", "scale, rise and advances follow Tm", 3,
+         {{14, 11, 0}, {73, 31, 0}, {70, 42, 0}}},
+        {"glyph-state.pdf", "Q restores font, leading and rendering mode", 3,
+         {{15, 20, 0}, {5, 60, 0}, {15, 60, 255}}},
+        {"glyph-stroke.pdf", "closed contours and restored stroke state", 3,
+         {{15, 32, 0}, {30, 55, 0}, {30, 57, 255}}},
+        {"glyph-long.pdf", "hex and escaped strings advance past byte 512", 6,
+         {{3, 25, 0}, {10, 25, 255}, {30, 25, 0},
+          {3, 65, 0}, {10, 65, 255}, {30, 65, 0}}},
+        {"glyph-signed.pdf", "negative and zero font sizes are preserved", 2,
+         {{20, 25, 0}, {5, 70, 255}}},
+        {"glyph-forms.pdf", "same font name in separate Form resources", 4,
+         {{15, 25, 0}, {95, 25, 0}, {55, 25, 255}, {45, 25, 0}}},
+        {"glyph-cff-scale.pdf", "CFF optional width and independent axes", 2,
+         {{30, 55, 0}, {90, 25, 255}}},
+        {"glyph-cff-skew.pdf", "CFF shear moves both sides of the glyph", 3,
+         {{20, 25, 255}, {40, 25, 0}, {80, 25, 0}}},
+        {"glyph-type3-state.pdf", "Type 3 paint stays inside the CharProc", 2,
+         {{40, 25, 0}, {70, 25, 0}}}
+    };
+    QwPdfRasterOptions options;
+    size_t i, j;
+    qw_pdf_raster_options_init(&options);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        QwPdfViewDoc *doc = open_fixture(cases[i].name);
+        QwPdfRasterImage image = {0};
+        CHECK(doc != NULL, cases[i].name);
+        if (doc == NULL) continue;
+        CHECK(qw_pdf_raster_page(doc, 0u, &options, &image) == QW_STATUS_OK,
+              cases[i].name);
+        CHECK(image.width == 120 && image.height == 80 && image.pixels != NULL,
+              cases[i].name);
+        if (image.width == 120 && image.height == 80 && image.pixels != NULL) {
+            for (j = 0; j < cases[i].count; ++j) {
+                const uint8_t *p = pixel_at(&image, cases[i].samples[j].x,
+                                            cases[i].samples[j].y);
+                int value = cases[i].samples[j].value;
+                CHECK(p[0] == value && p[1] == value && p[2] == value,
+                      cases[i].expectation);
+            }
+            if (strcmp(cases[i].name, "clip-runs.pdf") == 0) {
+                CHECK(memcmp(image.pixels, pixel_at(&image, 0, 40),
+                             40u * 120u * 4u) == 0,
+                      "splitting a text clip across runs preserves its coverage");
+            } else if (strcmp(cases[i].name, "glyph-type3-state.pdf") == 0) {
+                const uint8_t *p = pixel_at(&image, 10, 25);
+                CHECK(p[0] == 255 && p[1] == 0 && p[2] == 0,
+                      "Type 3 color applies inside the CharProc");
+            }
+        }
+        qw_pdf_raster_image_free(&image);
+        qw_pdf_view_close(doc);
+    }
+}
+
+static void test_glyph_winding(void) {
+    QwPdfViewDoc *doc = open_fixture("glyph-winding.pdf");
+    QwPdfRasterImage image = {0};
+    QwPdfRasterOptions options;
+    int y;
+    CHECK(doc != NULL, "glyph winding fixture opens");
+    if (doc == NULL) return;
+    qw_pdf_raster_options_init(&options);
+    CHECK(qw_pdf_raster_page(doc, 0u, &options, &image) == QW_STATUS_OK,
+          "glyph winding page rasterizes");
+    CHECK(image.width == 120 && image.height == 80 && image.pixels != NULL,
+          "glyph winding page dimensions");
+    if (image.width == 120 && image.height == 80 && image.pixels != NULL) {
+        CHECK(pixel_at(&image, 15, 20)[0] == 0,
+              "overlapping strokes retain their intersection");
+        CHECK(pixel_at(&image, 35, 20)[0] == 0 &&
+                  pixel_at(&image, 45, 20)[0] == 255,
+              "opposite winding leaves a counter open");
+        CHECK(pixel_at(&image, 75, 20)[0] == 0 &&
+                  abs((int)pixel_at(&image, 66, 29)[0] -
+                      (int)pixel_at(&image, 83, 29)[0]) <= 2 &&
+                  abs((int)pixel_at(&image, 66, 10)[0] -
+                      (int)pixel_at(&image, 66, 29)[0]) <= 2,
+              "implicit endpoints preserve all four curve quadrants");
+        CHECK(pixel_at(&image, 105, 19)[0] >= 220 &&
+                  pixel_at(&image, 105, 19)[0] <= 226,
+              "thin stem gets fractional coverage");
+        for (y = 0; y < 40; ++y) {
+            CHECK(memcmp(pixel_at(&image, 0, y), pixel_at(&image, 0, y + 40),
+                         120u * 4u) == 0, "glyph fill and clip agree");
+        }
+    }
+    qw_pdf_raster_image_free(&image);
+    qw_pdf_view_close(doc);
+}
+
 static void test_type0_text(void) {
     QwPdfViewDoc *doc = open_fixture("text-type0.pdf");
     QwPdfRasterImage image;
@@ -794,6 +899,8 @@ static void test_type0_cff_text(void) {
         }
     }
     CHECK(dark > 100u, "type0 cff glyphs are drawn");
+    CHECK(pixel_at(&image, 22, 13)[0] < 80u,
+          "Identity-H selects glyph 1 in a name-keyed CFF");
     qw_pdf_raster_image_free(&image);
     qw_pdf_view_close(doc);
 }
@@ -827,7 +934,8 @@ static void test_repeated_text(void) {
     QwPdfRasterImage image;
     QwPdfRasterOptions options;
     size_t i;
-    size_t dark = 0u;
+    size_t ink = 0u;
+    size_t edges = 0u;
     int columns = 0;
     int column;
 
@@ -840,11 +948,11 @@ static void test_repeated_text(void) {
     CHECK(image.ops_skipped == 0u, "repeated text ops are applied");
     for (i = 0u; i < (size_t)image.width * (size_t)image.height; ++i) {
         const uint8_t *p = image.pixels + i * 4u;
-        if (p[0] < 80u && p[1] < 80u && p[2] < 80u) {
-            ++dark;
-        }
+        ink += 255u - p[0];
+        if (p[0] > 0u && p[0] < 255u) ++edges;
     }
-    CHECK(dark > 60u, "all five glyphs are drawn");
+    CHECK(ink > 60u * 255u && ink < 80u * 255u, "five glyphs retain their ink");
+    CHECK(edges > 0u, "glyph boundaries have partial pixel coverage");
     for (column = 0; column < 5; ++column) {
         int y;
         int found = 0;
@@ -1063,7 +1171,7 @@ static void test_icc_image(void) {
     qw_pdf_raster_options_init(&options);
     CHECK(qw_pdf_raster_page(doc, 0u, &options, &image) == QW_STATUS_OK,
           "icc page rasterizes");
-    top_left = pixel_at(&image, 15, 45);
+    top_left = pixel_at(&image, 15, 15);
     CHECK(top_left[0] > 175 && top_left[0] < 200, "icc red channel converted");
     CHECK(top_left[1] > 125 && top_left[1] < 150, "icc green channel converted");
     CHECK(top_left[2] > 85 && top_left[2] < 115, "icc blue channel converted");
@@ -1092,6 +1200,35 @@ static void test_form_image(void) {
     qw_pdf_view_close(doc);
 }
 
+
+static void test_scan_form_mask(void) {
+    QwPdfViewDoc *doc = open_fixture("scan-form-mask.pdf");
+    QwPdfRasterImage image = {0};
+    QwPdfRasterOptions options;
+    const uint8_t *pixel;
+    CHECK(doc != NULL, "scan with a masked form opens");
+    if (doc == NULL) return;
+    qw_pdf_raster_options_init(&options);
+    CHECK(qw_pdf_raster_page(doc, 0u, &options, &image) == QW_STATUS_OK,
+          "scan and masked form rasterize");
+    if (image.pixels != NULL) {
+        CHECK(image.ops_skipped == 0u, "both JBIG2 images and the form draw");
+        CHECK(pixel_at(&image, 10, 10)[0] == 0 &&
+                  pixel_at(&image, 70, 10)[0] == 255 &&
+                  pixel_at(&image, 110, 10)[0] == 0,
+              "JBIG2 first row, polarity and inverse Decode");
+        pixel = pixel_at(&image, 10, 60);
+        CHECK(pixel[0] >= 127 && pixel[0] <= 128,
+              "one-pixel stripes retain half their ink at half size");
+        pixel = pixel_at(&image, 35, 10);
+        CHECK(pixel[0] == 255 && pixel[1] == 191 && pixel[2] == 191,
+              "form-local Im0 applies half mask and half group opacity once");
+        CHECK(pixel_at(&image, 55, 10)[1] == 255,
+              "transparent half of the form preserves the scan");
+    }
+    qw_pdf_raster_image_free(&image);
+    qw_pdf_view_close(doc);
+}
 
 static void test_transparency_group(void) {
     QwPdfViewDoc *iso_doc = open_fixture("form-group-iso.pdf");
@@ -1197,12 +1334,12 @@ static void test_jpx_alpha(void) {
     tr = pixel_at(&image, 65, 30);
     bl = pixel_at(&image, 20, 85);
     br = pixel_at(&image, 65, 85);
-    CHECK(tl[0] > 200 && tl[1] > 150 && tl[1] < 230,
-          "half alpha red is blended");
-    CHECK(tr[0] > 150 && tr[0] < 230 && tr[1] == tr[0],
-          "half alpha black is grey");
-    CHECK(bl[0] > 200 && bl[1] < 60, "opaque red pixel");
-    CHECK(br[0] < 60 && br[1] < 60, "opaque black pixel");
+    CHECK(tl[0] > 200 && tl[1] < 60, "opaque red pixel");
+    CHECK(tr[0] < 60 && tr[1] < 60, "opaque black pixel");
+    CHECK(bl[0] > 200 && bl[1] > 150 && bl[1] < 230,
+          "quarter alpha red is blended");
+    CHECK(br[0] > 150 && br[0] < 230 && br[1] == br[0],
+          "quarter alpha black is grey");
     qw_pdf_raster_image_free(&image);
     qw_pdf_view_close(doc);
 }
@@ -1439,11 +1576,11 @@ static void test_jpx_alpha_smask(void) {
     tr = pixel_at(&image, 65, 30);
     bl = pixel_at(&image, 20, 85);
     br = pixel_at(&image, 65, 85);
-    CHECK(tl[0] > 200 && tl[1] > 190, "alpha and mask combine on the red half");
-    CHECK(bl[0] > 200 && bl[1] > 100 && bl[1] < 160, "opaque red is halved");
-    CHECK(tr[0] > 190 && tr[1] == tr[0], "translucent black turns light grey");
-    CHECK(br[0] > 100 && br[0] < 160 && br[1] == br[0],
-          "translucent black with mask turns mid grey");
+    CHECK(tl[0] > 200 && tl[1] > 100 && tl[1] < 160, "opaque red is halved");
+    CHECK(tr[0] > 100 && tr[0] < 160 && tr[1] == tr[0],
+          "opaque black with mask turns mid grey");
+    CHECK(bl[0] > 200 && bl[1] > 190, "alpha and mask combine on the red half");
+    CHECK(br[0] > 190 && br[1] == br[0], "translucent black turns light grey");
     qw_pdf_raster_image_free(&image);
     qw_pdf_view_close(doc);
 }
@@ -1464,8 +1601,8 @@ static void test_image_decode_flip(void) {
           "decode/flip page rasterizes");
     left = pixel_at(&image, 15, 30);
     right = pixel_at(&image, 45, 30);
-    CHECK(left[0] < 60 && left[2] > 200, "decode plus mirror maps red to blue");
-    CHECK(right[0] > 200 && right[2] < 60, "decode plus mirror maps blue to red");
+    CHECK(left[0] > 200 && left[2] < 60, "mirrored blue decodes to red");
+    CHECK(right[0] < 60 && right[2] > 200, "mirrored red decodes to blue");
     qw_pdf_raster_image_free(&image);
     qw_pdf_view_close(doc);
 }
@@ -2055,6 +2192,7 @@ int main(void) {
     test_text_render_modes();
     test_form_soft_mask();
     test_form_image();
+    test_scan_form_mask();
     test_transparency_group();
     test_knockout_group();
     test_icc_image();
@@ -2088,6 +2226,8 @@ int main(void) {
     test_text_differences();
     test_cff_text();
     test_subset_code_text();
+    test_glyph_winding();
+    test_text_run_regressions();
     test_type0_text();
     test_type0_cff_text();
     test_soft_mask();

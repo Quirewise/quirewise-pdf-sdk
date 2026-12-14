@@ -1,0 +1,1 @@
+raster w=120 h=80 nonbg=6600 bbox=0,0,119,79 avg=69,63,63 skipped=0

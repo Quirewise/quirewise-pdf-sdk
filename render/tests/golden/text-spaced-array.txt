@@ -1,0 +1,11 @@
+display-list version=21 page=0 ops=10
+op SET_FILL_COLOR ctm=1,0,0,1,0,0 color=0.2,0.4,0.6
+op SET_STROKE_COLOR ctm=1,0,0,1,0,0 color=0.25,0.25,0.25
+op TEXT ctm=1,0,0,1,0,0 matrix=10,0,0,10,5,50 x=5 y=50 size=1 color=ff336699 tr=0 stroke=ff3f3f3f/1 font=4294967295 glyphs=0 text="A " font="F1"
+op TEXT ctm=1,0,0,1,0,0 matrix=10,0,0,10,19,50 x=19 y=50 size=1 color=ff336699 tr=0 stroke=ff3f3f3f/1 font=4294967295 glyphs=0 text="B" font="F1"
+op TEXT ctm=1,0,0,1,0,0 matrix=10,0,0,10,24,50 x=24 y=50 size=1 color=ff336699 tr=0 stroke=ff3f3f3f/1 font=4294967295 glyphs=0 text="C" font="F1"
+op TEXT ctm=1,0,0,1,0,0 matrix=10,0,0,10,30,50 x=30 y=50 size=1 color=ff336699 tr=0 stroke=ff3f3f3f/1 font=4294967295 glyphs=0 text="D" font="F1"
+op TEXT ctm=1,0,0,1,0,0 matrix=0,10,-10,0,65,20 x=65 y=20 size=1 color=ff336699 tr=0 stroke=ff3f3f3f/1 font=4294967295 glyphs=0 text="A" font="F1"
+op TEXT ctm=1,0,0,1,0,0 matrix=0,10,-10,0,65,27 x=65 y=27 size=1 color=ff336699 tr=0 stroke=ff3f3f3f/1 font=4294967295 glyphs=0 text="B" font="F1"
+op SET_FILL_COLOR ctm=1,0,0,1,0,0 color=1,1,0
+op SET_STROKE_COLOR ctm=1,0,0,1,0,0 color=0.5,0.5,0.5

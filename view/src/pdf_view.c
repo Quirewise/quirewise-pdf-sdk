@@ -2073,6 +2073,7 @@ static int qw_pdf_view_image_from_stream(QwPdfDocument *document,
     out->height = (uint32_t)qw_pdf_obj_int(document, height_object, 0);
     out->bits_per_component = (int)qw_pdf_obj_int(document, bits_object, 8);
     color_object = qw_pdf_resolve(document, color_object);
+    int expanded_indexed = 0;
     if (color_object != NULL && color_object->kind == QW_PDF_ARRAY) {
         QwPdfObj *space_array = color_object;
         QwPdfObj *head = qw_pdf_resolve(
@@ -2098,6 +2099,12 @@ static int qw_pdf_view_image_from_stream(QwPdfDocument *document,
             } else if (base_name != NULL &&
                        strcmp(base_name, "DeviceCMYK") == 0) {
                 base_components = 4;
+            } else if (base_name != NULL && strcmp(base_name, "ICCBased") == 0) {
+                QwPdfObj *profile = qw_pdf_resolve(
+                    document, qw_pdf_array_get(document, base, 1u));
+                long long n = qw_pdf_obj_int(
+                    document, qw_pdf_stream_dict_get(document, profile, "N"), 0);
+                if (n == 3 || n == 4) base_components = (int)n;
             }
             {
                 uint8_t *palette = NULL;
@@ -2119,11 +2126,30 @@ static int qw_pdf_view_image_from_stream(QwPdfDocument *document,
                         palette_from_stream = 1;
                     }
                 }
-                if (palette != NULL && out->width > 0u && out->height > 0u) {
+                if (palette != NULL && !out->is_encoded && out->width > 0u &&
+                    out->height > 0u && out->width <= SIZE_MAX / out->height / 3u &&
+                    (out->bits_per_component == 8 || out->bits_per_component == 4 ||
+                     out->bits_per_component == 2 || out->bits_per_component == 1)) {
                     size_t count = (size_t)out->width * out->height;
-                    uint8_t *rgb = (uint8_t *)malloc(count * 3u);
+                    uint8_t *rgb = (uint8_t *)calloc(count, 3u);
                     int bits = out->bits_per_component;
+                    size_t per_byte = 8u / (size_t)bits;
+                    size_t stride = (out->width - 1u) / per_byte + 1u;
+                    unsigned max_sample = (1u << bits) - 1u;
+                    QwPdfObj *decode = qw_pdf_resolve(
+                        document, qw_pdf_stream_dict_get(document, stream, "Decode"));
+                    double low = 0.0, high = (double)max_sample;
+                    long long hival = qw_pdf_obj_int(
+                        document, qw_pdf_array_get(document, space_array, 2u), 255);
                     size_t i;
+                    if (hival < 0 || hival > 255) hival = 255;
+                    if (decode != NULL && decode->kind == QW_PDF_ARRAY &&
+                        decode->value.array.count == 2u) {
+                        low = qw_pdf_obj_number(
+                            document, qw_pdf_array_get(document, decode, 0u), low);
+                        high = qw_pdf_obj_number(
+                            document, qw_pdf_array_get(document, decode, 1u), high);
+                    }
                     if (rgb == NULL) {
                         if (palette_from_stream) qw_buffer_free(
                             &palette_buffer);
@@ -2131,21 +2157,18 @@ static int qw_pdf_view_image_from_stream(QwPdfDocument *document,
                         return -1;
                     }
                     for (i = 0u; i < count; ++i) {
-                        size_t index = 0u;
-                        if (bits == 8) {
-                            if (i < payload_size) {
-                                index = ((const uint8_t *)copy)[i];
-                            }
-                        } else if (bits == 1 || bits == 2 || bits == 4) {
-                            size_t per_byte = 8u / (size_t)bits;
-                            size_t pos = i / per_byte;
-                            size_t shift = 8u - (size_t)bits *
-                                                    (i % per_byte + 1u);
-                            if (pos < payload_size) {
-                                index = (((const uint8_t *)copy)[pos] >> shift) &
-                                        ((1u << bits) - 1u);
-                            }
-                        }
+                        size_t x = i % out->width;
+                        size_t pos = (i / out->width) * stride + x / per_byte;
+                        size_t shift = 8u - (size_t)bits * (x % per_byte + 1u);
+                        size_t index;
+                        double value;
+                        if (pos >= payload_size) break;
+                        /* Decode the sample index once, before palette lookup.
+                         * The expanded RGB channels have no /Decode array. */
+                        value = low + (high - low) *
+                                ((copy[pos] >> shift) & max_sample) / max_sample;
+                        index = !(value > 0.0) ? 0u : value >= (double)hival
+                                    ? (size_t)hival : (size_t)(value + 0.5);
                         if ((index + 1u) * (size_t)base_components <=
                             palette_size) {
                             const uint8_t *entry =
@@ -2177,6 +2200,7 @@ static int qw_pdf_view_image_from_stream(QwPdfDocument *document,
                     payload_size = count * 3u;
                     out->color_components = 3;
                     out->bits_per_component = 8;
+                    expanded_indexed = 1;
                     free((void *)out->media_type);
                     out->media_type = qw_pdf_view_strdup(
                         "application/octet-stream");
@@ -2448,7 +2472,7 @@ static int qw_pdf_view_image_from_stream(QwPdfDocument *document,
         }
     }
     out->size = payload_size;
-    {
+    if (!expanded_indexed) {
         QwPdfObj *decode = qw_pdf_resolve(
             document, qw_pdf_stream_dict_get(document, stream, "Decode"));
         if (decode != NULL && decode->kind == QW_PDF_ARRAY &&
