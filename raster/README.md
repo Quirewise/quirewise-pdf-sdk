@@ -72,9 +72,20 @@ render、raster 三层分别有 `*_for_purpose` 入口，旧入口保持原有�
 `QW_PDF_RASTER_DIAG_FLAG_INCOMPLETE` 置位；此时位图缺少内容，不得当作完整
 打印或屏幕输出。C 接口通过 `options.allow_truncated` 与 `image.truncated`
 表达像素预算截断，预算不足默认返回 `ERR_RESOURCE_LIMIT`，同一次调用同时
-返回跳过计数与缺失外观诊断。`qwv_raster_page_for_purpose()` 当前在预算不足时
-返回 `ERR_RESOURCE_LIMIT`；把预算截断、跳过计数与用途诊断合并到同一个 qwv
-入口由 U02 的 report 接口在集成时完成。
+返回跳过计数与缺失外观诊断。统一入口 `qwv_raster_page_ex()` 在一次调用内同时
+接受 `purpose`（0=legacy/1=VIEW/2=PRINT）、区域、`max_pixels`/`allow_truncated`
+与 `operation_id`（取消），并返回 `QwvRasterReport`（U02 九字段 + U03 三字段，
+x64 80 字节）；预算不足仍返回 `ERR_RESOURCE_LIMIT` 且无部分输出，`allow_truncated`
+时返回顶部并置 `truncated=1`。`qwv_raster_page_for_purpose()` 与
+`qwv_raster_page_report()` 作为既有加性入口保留，但新调用端应使用统一 `ex`
+入口获得一次调用的完整信号。
+
+> **两个 purpose 枚举不同，切勿互换**：`qwv_raster_page_for_purpose()`（U03）
+> 与 `qw_pdf_raster_page_for_purpose()` 只接受 `0=VIEW`、`1=PRINT`（即
+> `QwPdfPurpose`）；统一 `qwv_raster_page_ex()` 的 `QwvRasterRequest.purpose`
+> 是 `0=legacy`、`1=VIEW`、`2=PRINT`。`ex` 的 0 走历史绘制路径、不产生
+> U03 缺失外观诊断；`for_purpose` 的 0 是显式 VIEW。旧库缺 `ex` 时不得把
+> legacy 输出冒充 PRINT/VIEW。
 
 用途与打印授权相互独立：PRINT 只决定“按打印语义绘制什么”，不检查、也不
 代表打印权限。调用端必须先按 U01 的有效权限字段判断是否允许打印（含仅受限

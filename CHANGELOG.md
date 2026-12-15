@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+- 安全与打印权限（U01）：新增 `qw_pdf_view_security_info()` 与 qwv
+  `qwv_security_info()`，独立返回加密事实、解锁状态、会话身份（无/用户/
+  所有者）与有效打印权限（未知/允许/仅受限质量/禁止）；Dart
+  `DocumentInfo.security`、`DocumentSecurity` 与可空 `encrypted`。加密事实
+  不因解锁改变，`UNKNOWN` 不得当允许；`/PrintScaling` 偏好与权限分离。
+  SDK 锁将 `quirewise-pdf` 升到 `a238c60`（权限/会话接口）。
+- 光栅诊断（U02）：`qw_pdf_raster_diagnostic_coverage()`、qwv
+  `qwv_raster_page_report`/`qwv_raster_report_free`/`qwv_raster_diagnostic_coverage`
+  与统一 80 字节 `QwvRasterReport`（九字段前缀 + U03 三字段）；`ops_skipped`
+  覆盖未知操作、编码图像解码失败与文本/字体表越界（含软遮罩组）。Dart
+  `Raster.{opsSkipped,truncated,completeness,isComplete,diagnostics}`、
+  `RasterDiagnostics`（含 `missingAppearances`/`missingWidgets`/
+  `needsAppearances`）、`RasterGap.missingAppearance`。
+- 区域/预算/用途/取消统一入口（U03×U04×U07）：新增 `qwv_raster_page_ex`
+  （`QwvRasterRequest` x64 80 字节：`purpose` 0=legacy/1=VIEW/2=PRINT、区域、
+  预算、`operation_id`；`QwvRasterReport` 80 字节）与
+  `qwv_raster_abi_version()=3`。同一调用返回跳过、截断、缺失外观与取消结果；
+  预取消 `-12` 优先于锁定/预算；失败不分配像素。保持 ABI 2 与旧符号。
+- Dart 区域与用途：`RasterRequest` 增加显示空间 `x/y/width/height`、
+  `maxPixels`、`allowTruncated`、`purpose`（`RasterPurpose`）；输出框优先于
+  `scale`；`rasterize(..., operation:)` 映射 `operation_id`。旧库缺统一入口时
+  区域/用途/可截断/取消请求明确 `unsupported`，不把整页充当局部或把 legacy
+  输出冒充指定用途。
+- 文档元数据（U05）：`qw_pdf_view_metadata()` 从打开快照读取 `/Info`（标题、
+  作者、主题、关键词、创建者、生成程序、创建/修改日期），每字段区分
+  缺失/空/存在/损坏/锁定不可用；qwv `qwv_metadata_info`/`qwv_metadata_free`；
+  Dart `DocumentMetadata`/`MetadataField` 与 `DocumentInfo.metadata`。旧库保持
+  `unknown`。
+- 取消与操作生命周期（U07）：view 取消令牌与 `qw_pdf_view_op_*` 操作表、
+  `qw_pdf_raster_page_op`/`qw_pdf_render_page_op`、qwv
+  `qwv_cancel_capabilities()`、`qwv_operation_open/cancel/state/release`、
+  `qwv_raster_page_cancellable`，Dart `RasterOperation`/跨 isolate 取消。
+  `qw_pdf_raster_thumbnail` 锁定错误由 `-1` 统一为 `-13` 并先清零输出。
+- 原生消费者（U06）：MSVC 静态消费者可链接 `Quirewise::PdfRaster`
+  （`/experimental:c11atomics` 等修正），新增 `raster/examples/native_consumer.c`
+  与 `quirewise_native_consumer` 测试；SDK 锁将 `quirewise-core` 升到
+  `06e90321`。
+- 页面内容标志（U09）：`qw_pdf_view_page_content_flags()` 与
+  `qwv_page_content_flags()` 三态报告文字、可见文字、可搜索文字、透明与未知
+  原因位；Dart `PageInfo.hasText`/`hasTransparency` 改为 `bool?`，新增
+  `hasVisibleText`/`hasSearchableText`/`contentUnknownReason` 与
+  `pageInfo(page, {detectContent = false})`（默认快速路径保持未知）。
+- 泄漏修复（C `a0a16b6` 移植）：`qw_pdf_view_image_from_stream` 错误路径与
+  图像快照析构统一经 `qw_pdf_view_image_free` 释放 `/SMask` 副本与临时路径；
+  新增 `quirewise_pdf_view_image_test` 与 `/SMask` 夹具，`/SMask` 样本在
+  ASan/LSan 下零泄漏；新增 Type 1 几何测试（发行锁下走 gid 0 门控分支）与
+  夹具。
 - 新增屏幕/打印用途接口 `QwPdfPurpose` 与 view/render/raster 的 `*_for_purpose`
   入口：VIEW 按注释 `Hidden`/`NoView` 与 `/AS /Event /View`、`/Usage /View`
   过滤，PRINT 按 `Hidden`/`Print` 与 `/AS /Event /Print`、`/Usage /Print`

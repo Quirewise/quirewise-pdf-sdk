@@ -324,6 +324,21 @@ class QuirewiseDocumentSource implements DocumentSource {
     return labels?.labelFor(page);
   }
 
+  /// Renders one page.
+  ///
+  /// With the unified `qwv_raster_page_ex` entry (region, purpose, budget,
+  /// diagnostics and cancellation) one native call returns pixels plus
+  /// skipped/truncated/missing-appearance state. On an older library a
+  /// whole-page request falls back to the U02 report entry or the legacy
+  /// `qwv_raster_page`; region/purpose requests never degrade to a whole-page
+  /// or legacy-purpose output.
+  ///
+  /// Preflight failures that happen before the native call (locked document,
+  /// invalid region/scale/budget arguments, or an unusable operation state)
+  /// leave a fresh `operation` QUEUED instead of submitting it; the operation
+  /// was never entered, so its state records nothing. Release it after such a
+  /// failure. Once submitted, cancellation/failure is recorded by the native
+  /// operation table (CANCELLED/-12, FAILED/status).
   @override
   Future<Raster> rasterize(
     RasterRequest request, {
@@ -361,13 +376,15 @@ class QuirewiseDocumentSource implements DocumentSource {
     final region = _resolveRegion(request, geometry);
     final scale = _resolveScale(request, region);
     final maxPixels = _resolveBudget(request);
-    final usesEx = b.supportsRasterRegion && b.supportsRasterReport;
+    // supportsRasterRegion is the unified ex + 80B report capability; see
+    // QuirewiseBindings.supportsRasterRegion.
+    final usesEx = b.supportsRasterRegion;
     final wantsPurpose = request.purpose != RasterPurpose.legacy;
     if (usesEx) {
       return _rasterizeEx(b, request, region, scale, maxPixels, operation);
     }
-    // Older ABI 2 libraries: never pass legacy output off as a region,
-    // purpose-aware or cancellable render.
+    // Older ABI 2 libraries: never pass legacy output off as a region or a
+    // purpose-aware render.
     if (region.isRegion) {
       throw EngineException(
         EngineErrorCode.unsupported,
@@ -382,10 +399,18 @@ class QuirewiseDocumentSource implements DocumentSource {
       );
     }
     if (operation != null) {
-      throw EngineException(
-        EngineErrorCode.unsupported,
-        '当前 quirewise 动态库不支持带诊断的可取消光栅（缺少 qwv_raster_page_ex）',
-      );
+      if (request.allowTruncated) {
+        // qwv_raster_page_cancellable has no truncated output; claiming
+        // truncated=false after a possibly clipped render would mislead callers.
+        throw EngineException(
+          EngineErrorCode.unsupported,
+          '当前 quirewise 动态库缺少统一 qwv_raster_page_ex；可取消回退入口不输出'
+          '截断诊断，不能同时请求 allowTruncated',
+        );
+      }
+      // U07-only libraries (cancel symbols, no unified ex): a whole-page,
+      // legacy-purpose request can still use qwv_raster_page_cancellable.
+      return _rasterizeCancellable(b, request, scale, maxPixels, operation);
     }
     if (b.supportsRasterReport) {
       return _rasterizeReported(b, request, scale, maxPixels);
@@ -525,6 +550,85 @@ class QuirewiseDocumentSource implements DocumentSource {
         throw EngineException(
           mapStatus(status),
           'raster ${request.page} failed',
+          page: request.page,
+        );
+      }
+      final ptr = pixels.value;
+      final w = outWidth.value;
+      final h = outHeight.value;
+      final bytes = outBytes.value;
+      if (ptr == nullptr || bytes != w * h * 4) {
+        if (ptr != nullptr) b.freePixels(ptr);
+        throw EngineException(
+          EngineErrorCode.internal,
+          'raster 返回了不完整的像素缓冲 ($w×$h, $bytes bytes)',
+        );
+      }
+      final skipped = outSkipped.value;
+      try {
+        return Raster(
+          width: w,
+          height: h,
+          rgba: Uint8List.fromList(ptr.asTypedList(bytes)),
+          diagnostics: RasterDiagnostics(
+            opsSkipped: skipped,
+            truncated: false,
+            coverage: RasterCoverage.legacy,
+          ),
+        );
+      } finally {
+        b.freePixels(ptr);
+      }
+    } finally {
+      calloc.free(pixels);
+      calloc.free(outWidth);
+      calloc.free(outHeight);
+      calloc.free(outBytes);
+      calloc.free(outSkipped);
+    }
+  }
+
+  /// U07-only fallback: whole-page, legacy-purpose render through
+  /// `qwv_raster_page_cancellable` when the library has the cancellation
+  /// symbols but no unified `qwv_raster_page_ex`. Region, purpose and
+  /// `allowTruncated` requests are rejected before this helper is reached:
+  /// this ABI 2 entry has no `truncated` output, so it must not imply that a
+  /// possibly clipped render was complete. Casting to `Raster` is always
+  /// without a known truncation flag (coverage remains `legacy` → `unknown`).
+  Raster _rasterizeCancellable(
+    QuirewiseBindings b,
+    RasterRequest request,
+    double scale,
+    int maxPixels,
+    RasterOperation operation,
+  ) {
+    final pixels = calloc<Pointer<Uint8>>();
+    final outWidth = calloc<Int32>();
+    final outHeight = calloc<Int32>();
+    final outBytes = calloc<UintPtr>();
+    final outSkipped = calloc<UintPtr>();
+    try {
+      final status = b.rasterPageCancellable(
+        _doc,
+        request.page,
+        scale,
+        maxPixels,
+        0, // allowTruncated is rejected before this fallback
+        operation.id,
+        pixels,
+        outWidth,
+        outHeight,
+        outBytes,
+        outSkipped,
+      );
+      if (status != 0) {
+        final failed = pixels.value;
+        if (failed != nullptr) b.freePixels(failed);
+        throw EngineException(
+          mapStatus(status),
+          status == -12
+              ? 'raster ${request.page} cancelled'
+              : 'raster ${request.page} failed (status $status)',
           page: request.page,
         );
       }

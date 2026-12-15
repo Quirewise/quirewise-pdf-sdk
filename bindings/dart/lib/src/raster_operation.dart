@@ -68,6 +68,9 @@ enum RasterCancelResult {
 /// - 执行中接受取消后，实际结果以 `rasterize` 的返回/异常为准：若渲染在观察
 ///   到取消前已完成，则返回位图且状态为 [RasterOperationState.completed]。
 /// - 旧动态库缺少本组符号时 [begin] 抛 `unsupported`，不会静默退化为不可取消。
+/// - 原生调用前的预检失败（锁定文档、非法区域/缩放/预算参数、不可用操作状态）
+///   发生在提交之前，新操作保持 `queued` 而不是 `failed`；调用方应 `release()`。
+///   提交之后的取消/失败才由原生操作表记为 `cancelled`/`failed`。
 class RasterOperation {
   RasterOperation._(this.id, this._bindings);
 

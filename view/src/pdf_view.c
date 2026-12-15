@@ -5719,6 +5719,13 @@ QwStatus qw_pdf_view_page_labels(const QwPdfViewDoc *doc,
         }
         ++count;
     }
+    if (count == 0u) {
+        /* /Nums may contain only invalid entries. Do not hand back an empty
+         * allocated array: a caller that checks count == 0 and skips the free
+         * would otherwise leak it. */
+        qw_pdf_view_page_labels_free(items, count);
+        items = NULL;
+    }
     *out_items = items;
     *out_count = count;
     return QW_STATUS_OK;

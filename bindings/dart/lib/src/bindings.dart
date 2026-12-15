@@ -275,6 +275,11 @@ final class QuirewiseBindings {
   bool get supportsSecurityInfo => _securityInfo != null;
 
   /// 动态库是否提供单次操作取消（U07 增量 ABI 2 符号）。
+  ///
+  /// 统一库在 `usesEx` 路由中通过 `QwvRasterRequest.operation_id` 取消；
+  /// 若动态库只有 U07 取消符号而没有统一 `ex`（U07-only 中间构建），
+  /// `rasterize(operation:)` 会对整页请求回退到 `qwv_raster_page_cancellable`。
+  /// 两种路径都要求本组符号齐全，缺符号时明确抛 unsupported。
   bool get supportsCancel =>
       _cancelCapabilities != null &&
       _opOpen != null &&
@@ -615,11 +620,18 @@ final class QuirewiseBindings {
   void rasterReportFree(Pointer<QwvRasterReport> report) =>
       _rasterReportFree!(report);
 
-  /// 区域/预算扩展入口。旧 ABI 2 动态库缺少该符号。
+  /// 统一区域/用途/预算/取消入口能力。
   ///
-  /// 只有同时导出 `qwv_raster_page_ex` 才支持区域请求；`qwv_raster_abi_version`
-  /// 是附加的能力探测（当前栅格 ABI 3）。旧库必须走整页回退，禁止把整页当局部。
-  bool get supportsRasterRegion => _rasterPageEx != null;
+  /// 集成后的 `qwv_raster_page_ex` 使用本绑定的 80 字节 `QwvRasterRequest`
+  /// （U04 72B + operation_id）并填写 80 字节 `QwvRasterReport`。因此路由
+  /// 将 `qwv_raster_page_ex` 与统一报告符号（`qwv_raster_page_report` /
+  /// `qwv_raster_report_free`）一起作为能力标记：早期只导出 72B `ex` 的中间
+  /// 构建不在此绑定的支持范围；发行基线（e95a547）两者都没有。旧库必须走
+  /// 整页回退（或 U02 报告入口），禁止把整页当局部。
+  bool get supportsRasterRegion =>
+      _rasterPageEx != null &&
+      _rasterReport != null &&
+      _rasterReportFree != null;
 
   int? get rasterAbiVersion => _rasterAbiVersion?.call();
 

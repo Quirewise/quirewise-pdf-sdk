@@ -399,6 +399,10 @@ QWV_API void qwv_free_pixels(void *pixels) {
  * The first nine fields are the U02 layout; the U03 appearance diagnostics
  * are appended so one call can carry purpose, skipped operations, truncation
  * and missing appearances together. x64 sizeof = 80.
+ *
+ * Both entries only require struct_size >= sizeof(QwvRasterReport), write the
+ * known 80 bytes and preserve the caller's struct_size, so a future build can
+ * append fields while older callers keep working.
  */
 typedef struct QwvRasterReport {
     size_t struct_size;      /* >= sizeof(QwvRasterReport); future fields append */
@@ -432,6 +436,10 @@ typedef struct QwvRasterReport {
  * checkpoints. A cancelled/invalid operation never returns pixels.
  *
  * x64 sizeof = 80 (U04 72-byte layout plus the appended 8-byte operation_id).
+ * `struct_size` must equal sizeof(QwvRasterRequest): unlike the report, the
+ * request is an input layout, so appending a field changes its size and older
+ * callers must be rebuilt. (An early U04-only 72-byte build is not a supported
+ * caller of this unified entry.)
  */
 #define QWV_RASTER_REQUEST_LEGACY 0
 #define QWV_RASTER_REQUEST_VIEW 1
@@ -580,7 +588,11 @@ QWV_API int qwv_raster_page_report(void *doc, size_t index, double scale,
 
     QwPdfRasterOptions options;
     QwStatus status = qw_pdf_raster_options_init(&options);
-    if (status != QW_STATUS_OK) return (int)status;
+    if (status != QW_STATUS_OK) {
+        free(out_report->pixels);
+        out_report->pixels = NULL;
+        return (int)status;
+    }
     options.scale = scale;
     options.max_pixels = max_pixels;
     options.background = 0xFFFFFFFFu;
@@ -591,7 +603,11 @@ QWV_API int qwv_raster_page_report(void *doc, size_t index, double scale,
     status = qw_pdf_raster_page((const QwPdfViewDoc *)doc, index, &options,
                                 &image);
     if (status != QW_STATUS_OK) {
+        /* Defensive: the raster entry releases its own image on failure, but a
+         * future path that attached pixels before failing must not leak. */
         qw_pdf_raster_image_free(&image);
+        free(out_report->pixels);
+        out_report->pixels = NULL;
         return (int)status;
     }
 
@@ -683,6 +699,10 @@ static int qwv_display_rect_to_viewport(const QwPdfViewPageInfo *info,
  * work, so a pre-cancelled operation returns -12 first. All outputs are
  * returned in one call; the report owns the pixels and is released with
  * qwv_raster_report_free().
+ *
+ * `request->struct_size` must equal sizeof(QwvRasterRequest); the report only
+ * requires struct_size >= sizeof(QwvRasterReport) and keeps the caller's value
+ * (the same append-only rule as qwv_raster_page_report()).
  */
 QWV_API int qwv_raster_page_ex(void *doc, size_t index,
                                const QwvRasterRequest *request,
@@ -693,17 +713,19 @@ QWV_API int qwv_raster_page_ex(void *doc, size_t index,
     QwPdfRasterDiagnostics diagnostics;
     QwPdfViewCancel *previous = NULL;
     QwPdfViewOpId op = QW_PDF_VIEW_OP_NONE;
+    size_t report_size;
     QwStatus status;
 
     if (doc == NULL || request == NULL || out_report == NULL) {
         return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
     }
     if (request->struct_size != sizeof(*request) ||
-        out_report->struct_size != sizeof(*out_report)) {
+        out_report->struct_size < sizeof(*out_report)) {
         return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
     }
+    report_size = out_report->struct_size;
     memset(out_report, 0, sizeof(*out_report));
-    out_report->struct_size = sizeof(*out_report);
+    out_report->struct_size = report_size;
     if (!isfinite(request->scale) || !(request->scale > 0.0) ||
         (request->allow_truncated != 0 && request->allow_truncated != 1) ||
         (request->has_region != 0 && request->has_region != 1) ||

@@ -101,6 +101,13 @@ print(prefs?.printScalingNone); // 仅 /PrintScaling /None；不是打印权限
 抛 `EngineErrorCode.locked`。`ViewerPreferences.printScalingNone` 是查看器
 偏好，有效打印权限取 `DocumentInfo.security.printPermission`，二者独立。
 
+页面内容标志为三态且需显式开启：`pageInfo(page)` 是几何快速路径，
+`hasText`、`hasTransparency`、`hasVisibleText`、`hasSearchableText` 保持
+`null`（未知），不提取全文也不渲染；`pageInfo(page, detectContent: true)` 才
+调用 `qwv_page_content_flags` 填充。`contentUnknownReason` 给出原因位
+（`pageContentUnknown*` 常量；旧库或调用失败为 `pageContentUnknownUnavailable
+= 1 << 31`）。`null` 表示未知，绝不能当作 `false`/`true`。
+
 ## 构建与验证
 
 在 Linux 上准备 Git、CMake 3.21+、Ninja、C 编译器、Python 3.10+ 和 Dart。从 SDK 根目录运行以下命令，构建使用当前 SDK 和[锁定的依赖](../../native/sources.lock.json)。Windows 使用 x64 MSVC 环境和 clang-cl，动态库路径换成 `dist/quirewise.dll`，详见[双平台测试](../../.github/workflows/native.yml)。
@@ -124,14 +131,27 @@ dart test
 ## 光栅诊断
 
 `Raster` 携带 `opsSkipped`、`truncated` 以及 `RasterDiagnostics`
-（`completeness`、`gaps`、`coverage`）。`RasterRequest.maxPixels` 可显式设置
-像素预算，`RasterRequest.allowTruncated` 允许返回被裁掉底部行的部分位图。
-旧动态库缺少 `qwv_raster_page_report` 时仍可正常渲染普通页，但干净页的完整性
-为 `unknown`，`allowTruncated: true` 会抛
-`EngineException(EngineErrorCode.unsupported)`。
+（`completeness`、`gaps`、`coverage`、`missingAppearances`、`missingWidgets`、
+`needsAppearances`）。统一 `qwv_raster_page_ex` 入口下，一次 `rasterize()`
+同时处理显示空间区域（`x`/`y`/`width`/`height`，左上原点、显示点）、输出用途
+`RasterPurpose`（`legacy` 历史绘制；`view`/`print` 用途感知注释与可选内容）、
+像素预算 `maxPixels` 与截断 `allowTruncated`，并返回 U02 跳过/截断诊断与 U03
+缺失外观字段。输出框优先级：`outWidth`/`outHeight` 都 > 0 时等比适配，只给
+一边按该边，都不给才用 `scale`。缺失外观、`needsAppearances` 或截断都会使
+完整性为 `incomplete`（仅 `/NeedAppearances` 时至少 `unknown`）；`opsSkipped
+== 0` 本身不能证明完整。
+
+旧库：整页请求回退到 `qwv_raster_page_report`（支持 `allowTruncated`）或旧
+`qwv_raster_page`；干净页为 `unknown`，两者皆无时 `allowTruncated: true` 抛
+`EngineException(EngineErrorCode.unsupported)`。区域、非 legacy 用途与取消绝不
+降级为 legacy 整页输出。仅含 U07 取消符号、没有统一 `ex` 的库：整页取消回退到
+`qwv_raster_page_cancellable`；该 ABI 2 入口不输出 `truncated`，因此带
+`operation` 的 `allowTruncated: true` 会抛 `unsupported`，不会谎报
+`truncated=false`。
 
 阶段覆盖、错误映射表和兼容性约定见
 [RASTER_DIAGNOSTICS.md](RASTER_DIAGNOSTICS.md)。
+
 ## 取消
 
 长时间渲染可在同一 isolate 或另一 isolate 中协作取消。操作标识单次使用：
@@ -164,3 +184,9 @@ try {
 缺少 `qwv_operation_*` 符号时 `RasterOperation.begin()` 抛
 `EngineErrorCode.unsupported`，不会静默退化为不可取消渲染；不传 `operation`
 的旧 `rasterize(request)` 行为不变。
+
+统一库通过 `QwvRasterRequest.operation_id` 携带取消；预取消在页面、锁定与预算
+检查之前即返回 `-12`。原生调用前的预检失败（锁定文档、非法区域/缩放/预算参数、
+不可用操作）不会提交操作：新分配的操作保持 `queued`，调用方应在失败后
+`release()`；提交后的取消/失败由原生操作表记为 `cancelled`/`-12` 或
+`failed`/状态。

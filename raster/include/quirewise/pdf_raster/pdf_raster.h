@@ -98,9 +98,9 @@ typedef struct QwPdfRasterDiagnostics {
 QW_API QwStatus qw_pdf_raster_options_init(QwPdfRasterOptions *options);
 
 /*
- * Rasterizes page `index` into an RGBA8 image. The page MediaBox (with rotation
- * applied) defines the extent, scaled by options->scale. Locked documents report
- * ERR_SECURITY. Release with qw_pdf_raster_image_free().
+ * Rasterizes page `index` into an RGBA8 image. The effective CropBox (with
+ * /Rotate and /UserUnit applied) defines the extent, scaled by options->scale.
+ * Locked documents report ERR_SECURITY. Release with qw_pdf_raster_image_free().
  */
 /*
  * Renders a thumbnail that fits within max_width x max_height device pixels.

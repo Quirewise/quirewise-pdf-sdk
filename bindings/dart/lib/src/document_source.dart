@@ -728,10 +728,22 @@ abstract class DocumentSource {
   /// 锁定文档抛 [EngineErrorCode.locked]。
   Future<PageLabels?> pageLabels();
 
-  /// 渲染一页。传入 [operation] 时使用可协作取消的原生入口（U07）；任务
-  /// 被取消时抛 `EngineException(EngineErrorCode.canceled)`，不返回部分位图。
-  /// 旧动态库不支持可取消入口时抛 `EngineErrorCode.unsupported`，不会静默
-  /// 退化为不可取消的渲染。不传 [operation] 时行为与旧调用完全一致。
+  /// 渲染一页。
+  ///
+  /// 统一库经 `qwv_raster_page_ex` 在**同一次调用**内完成区域、输出用途
+  /// （[RasterRequest.purpose]）、像素预算/截断、诊断与取消（[operation] 映射
+  /// 为 `operation_id`）；结果带 `opsSkipped`/`truncated`/`missingAppearances`/
+  /// `missingWidgets`/`needsAppearances`。旧库的整页请求回退到 U02 报告入口
+  /// 或旧 `qwv_raster_page`；区域或非 legacy 用途请求抛
+  /// [EngineErrorCode.unsupported]，绝不把整页当局部或把 legacy 输出冒充指定
+  /// 用途。
+  ///
+  /// 传入 [operation] 时任务被取消抛 `EngineException(EngineErrorCode.canceled)`，
+  /// 不返回部分位图；旧动态库不支持可取消入口时抛
+  /// [EngineErrorCode.unsupported]，不会静默退化为不可取消的渲染。原生调用前
+  /// 的预检失败（锁定文档、非法区域/缩放/预算参数、不可用操作）尚未提交操作，
+  /// 新分配的操作保持 QUEUED，调用方应 `release()`；提交后的取消/失败由原生
+  /// 操作表记为 CANCELLED(-12)/FAILED。不传 [operation] 时行为与旧调用兼容。
   Future<Raster> rasterize(RasterRequest request, {RasterOperation? operation});
 
   /// 书签目录（深度优先，压平）。空文档或没有目录时返回空列表。

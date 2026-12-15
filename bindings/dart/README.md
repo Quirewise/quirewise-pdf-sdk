@@ -81,6 +81,7 @@ holds, so replacing or deleting the file afterwards does not change it. The
 strings are Dart copies; they are not tied to the native handle lifetime. With
 an older ABI 2 library that lacks `qwv_metadata_info`, every field stays
 `unknown` and `title`/`author` stay `null`.
+
 ## Page geometry, page labels and viewer preferences
 
 `PageInfo` keeps the raw boxes (`mediaBox`, `cropBox`) in PDF user space
@@ -111,6 +112,14 @@ document is locked. `ViewerPreferences.printScalingNone` is a viewer
 preference; the effective print permission is
 `DocumentInfo.security.printPermission`, and the two are independent.
 
+Page content flags are tri-state and opt-in: `pageInfo(page)` is the geometry
+fast path and leaves `hasText`, `hasTransparency`, `hasVisibleText` and
+`hasSearchableText` as `null` (unknown) without extracting text or rendering;
+`pageInfo(page, detectContent: true)` calls `qwv_page_content_flags` and fills
+them. `contentUnknownReason` carries the reason bits (`pageContentUnknown*`
+constants; `pageContentUnknownUnavailable = 1 << 31` on old libraries or call
+failure). `null` means unknown and must never be treated as `false`/`true`.
+
 ## Build and verify
 
 From the SDK root on Linux, use Git, CMake 3.21+, Ninja, a C compiler, Python 3.10+ and Dart. The build uses the checked-out SDK and [pinned dependencies](../../native/sources.lock.json). For Windows use clang-cl in an x64 MSVC environment and substitute `dist/quirewise.dll` as shown in [CI](../../.github/workflows/native.yml).
@@ -134,14 +143,32 @@ dart test
 ## Raster diagnostics
 
 `Raster` carries `opsSkipped`, `truncated`, and `RasterDiagnostics`
-(`completeness`, `gaps`, `coverage`). `RasterRequest.maxPixels` sets an explicit
-pixel budget and `RasterRequest.allowTruncated` opts into a clipped image. Older
-libraries without `qwv_raster_page_report` still render normal pages; clean
-results are reported as `unknown`, and `allowTruncated: true` raises
-`EngineException(EngineErrorCode.unsupported)`.
+(`completeness`, `gaps`, `coverage`, `missingAppearances`, `missingWidgets`,
+`needsAppearances`). With the unified `qwv_raster_page_ex` entry, one
+`rasterize()` call applies the display-space region (`x`/`y`/`width`/`height`,
+top-left origin, display points), the output `purpose` (`RasterPurpose.legacy`
+= historical painting, `view`/`print` = purpose-aware annotations and optional
+content), the pixel budget (`maxPixels`) and truncation (`allowTruncated`), and
+returns the U02 skip/truncation diagnostics plus the U03 missing-appearance
+fields. Output-box priority is `outWidth`/`outHeight` (both > 0: fit inside the
+box; one side: that side) and `scale` only when neither is given. Missing
+appearances, `needsAppearances`, or truncation make the result `incomplete`
+(or at least `unknown` when only `/NeedAppearances` is reported); `opsSkipped
+== 0` alone never proves completeness.
+
+Older libraries: a whole-page request falls back to `qwv_raster_page_report`
+(which supports `allowTruncated`) or the legacy `qwv_raster_page`; clean
+results are `unknown`, and `allowTruncated: true` raises
+`EngineException(EngineErrorCode.unsupported)` on a library with neither.
+Region, non-legacy purpose, and cancellation never degrade to a legacy render.
+On a U07-only library (cancel symbols, no unified `ex`), whole-page
+cancellation falls back to `qwv_raster_page_cancellable`; that ABI 2 entry has
+no `truncated` output, so `allowTruncated: true` with an operation raises
+`unsupported` instead of reporting `truncated=false`.
 
 See [RASTER_DIAGNOSTICS.md](RASTER_DIAGNOSTICS.md) for stage coverage, the
 error mapping table, and the compatibility contract.
+
 ## Cancellation
 
 Long renders can be cancelled cooperatively from the same or another isolate.
@@ -180,3 +207,12 @@ called from any isolate. When the loaded native library predates the
 `EngineErrorCode.unsupported`; it never silently falls back to a
 non-cancellable render. Plain `rasterize(request)` without an operation keeps
 the legacy behaviour.
+
+On the unified library cancellation is carried by
+`QwvRasterRequest.operation_id`; a pre-cancelled operation returns `-12` before
+page, lock or budget work. Preflight failures raised before the native call
+(locked document, invalid region/scale/budget arguments, unusable operation
+state) do not submit the operation: a freshly allocated operation stays
+`queued`, so release it after such a failure. Once submitted, cancellation or
+failure is recorded by the native operation table as `cancelled`/`-12` or
+`failed`/status.

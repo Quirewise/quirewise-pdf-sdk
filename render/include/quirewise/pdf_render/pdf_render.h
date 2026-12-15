@@ -319,7 +319,7 @@ typedef struct QwPdfRenderOp {
 typedef struct QwPdfDisplayList {
     size_t struct_size;         /* sizeof(QwPdfDisplayList) */
     uint32_t version;           /* QW_PDF_DISPLAY_LIST_VERSION */
-    uint32_t flags;             /* reserved, 0 */
+    uint32_t flags;             /* QW_PDF_DISPLAY_LIST_FLAG_*; legacy: 0 */
     size_t page_index;
     QwPdfRenderOp *ops;         /* malloc-owned, released by free */
     size_t op_count;
