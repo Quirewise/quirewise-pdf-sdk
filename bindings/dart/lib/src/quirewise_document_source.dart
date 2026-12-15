@@ -177,6 +177,8 @@ class QuirewiseDocumentSource implements DocumentSource {
         outSkipped,
       );
       if (status != 0) {
+        final failed = pixels.value;
+        if (failed != nullptr) _b.freePixels(failed);
         throw EngineException(
           mapStatus(status),
           'raster ${request.page} failed',
@@ -198,6 +200,7 @@ class QuirewiseDocumentSource implements DocumentSource {
           width: w,
           height: h,
           rgba: Uint8List.fromList(ptr.asTypedList(bytes)),
+          opsSkipped: outSkipped.value,
         );
       } finally {
         _b.freePixels(ptr);

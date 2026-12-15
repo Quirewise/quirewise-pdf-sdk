@@ -161,12 +161,23 @@ class RasterRequest {
 
 /// 一页位图。`rgba` 长度恒为 `width * height * 4`，行间无 padding。
 class Raster {
-  Raster({required this.width, required this.height, required this.rgba})
-    : assert(rgba.length == width * height * 4, 'RGBA 长度必须等于 w*h*4');
+  Raster({
+    required this.width,
+    required this.height,
+    required this.rgba,
+    this.opsSkipped = 0,
+  }) : assert(rgba.length == width * height * 4, 'RGBA 长度必须等于 w*h*4');
 
   final int width;
   final int height;
   final Uint8List rgba;
+
+  /// 渲染器报告跳过的显示列表操作数。
+  ///
+  /// 包括未知操作类型与图像解码失败等。0 只表示本次诊断没有报告跳过，
+  /// **不能**据此证明页面全部内容均受支持；需要完整性结论时读取
+  /// `diagnostics`。
+  final int opsSkipped;
 
   int get byteLength => rgba.length;
 }
