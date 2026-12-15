@@ -912,7 +912,6 @@ final class QwvMetadataInfo extends Struct {
   external Pointer<Utf8> modified;
 }
 
-
 typedef _OpenNative =
     Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Pointer<Void>>);
 typedef _OpenDart =

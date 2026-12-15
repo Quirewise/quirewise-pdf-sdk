@@ -1,4 +1,10 @@
-"""Check the additive qwv raster diagnostics on ABI 2, 3 and legacy libraries.
+"""Check the additively unified qwv raster diagnostics on ABI 2/3 and legacy libraries.
+
+`QwvRasterReport` is the unified U02+U03 layout: the nine U02 fields followed
+by the three U03 appearance fields (x64 sizeof = 80). A caller that still
+passes the older 56-byte layout is rejected without its structure being
+written; the U02 fields keep their original validation and the legacy path
+(`report=absent`) still works with an older library.
 
 The fixtures are synthetic single-page PDFs: a normal filled rectangle, a PDF
 whose DCT image stream is deliberately truncated (the PDF still opens), a
@@ -88,11 +94,30 @@ class Report(c.Structure):
         ('ops_skipped', c.c_size_t),
         ('truncated', c.c_int),
         ('coverage', c.c_uint32),
+        # U03 appended appearance diagnostics (zero on the legacy path).
+        ('annotations_missing_appearance', c.c_size_t),
+        ('widgets_missing_appearance', c.c_size_t),
+        ('needs_appearances', c.c_int),
     ]
 
 
 class ReportV2(Report):
     _fields_ = [('reserved', c.c_uint64)]
+
+
+class OldReport(c.Structure):
+    """The pre-integration U02 56-byte layout: must be rejected, not written."""
+    _fields_ = [
+        ('struct_size', c.c_size_t),
+        ('pixels', c.c_void_p),
+        ('width', c.c_int),
+        ('height', c.c_int),
+        ('bytes', c.c_size_t),
+        ('ops_applied', c.c_size_t),
+        ('ops_skipped', c.c_size_t),
+        ('truncated', c.c_int),
+        ('coverage', c.c_uint32),
+    ]
 
 
 def require(condition, message):
@@ -172,7 +197,9 @@ def new_raster(lib, doc, max_pixels, allow_truncated):
         require(not report.pixels and report.width == 0 and report.height == 0,
                 'failed report kept a pixel buffer')
     result = (code, report.width, report.height, report.bytes,
-              report.ops_skipped, report.truncated, report.coverage)
+              report.ops_skipped, report.truncated, report.coverage,
+              report.annotations_missing_appearance,
+              report.widgets_missing_appearance, report.needs_appearances)
     lib.qwv_raster_report_free(c.byref(report))
     require(not report.pixels and report.width == 0,
             'report free did not reset the structure')
@@ -284,14 +311,20 @@ def main():
             code, _, _, _, skipped = old_raster(lib, doc, 10000)
             require(code == -11, 'legacy over-budget render did not return -11')
             if has_report:
+                if c.sizeof(c.c_void_p) == 8:
+                    require(c.sizeof(Report) == 80,
+                            'unified report layout is not 80 bytes on x64')
                 coverage = lib.qwv_raster_diagnostic_coverage()
                 require(coverage == 0x0F, 'unexpected diagnostic coverage')
-                code, w, h, length, skipped, truncated, report_coverage = \
+                code, w, h, length, skipped, truncated, report_coverage, \
+                    missing, missing_widgets, needs = \
                     new_raster(lib, doc, 1000000, False)
                 require(code == 0 and (w, h) == (200, 300) and
                         length == 240000 and skipped == 0 and truncated == 0 and
                         report_coverage == coverage,
                         'report normal render changed')
+                require(missing == 0 and missing_widgets == 0 and needs == 0,
+                        'legacy report path reported U03 appearance gaps')
                 larger = ReportV2()
                 larger.struct_size = c.sizeof(ReportV2)
                 code = lib.qwv_raster_page_report(
@@ -300,18 +333,39 @@ def main():
                 require(code == 0 and larger.width == 200 and
                         larger.height == 300 and larger.reserved == 0,
                         'a larger report structure was rejected or overrun')
+                require(larger.annotations_missing_appearance == 0 and
+                        larger.widgets_missing_appearance == 0 and
+                        larger.needs_appearances == 0,
+                        'larger report did not zero the U03 fields')
                 lib.qwv_raster_report_free(
                     c.cast(c.byref(larger), c.POINTER(Report)))
                 require(not larger.pixels,
                         'free did not clear the larger report structure')
-                code, _, _, _, _, _, _ = new_raster(lib, doc, 10000, False)
+                old = OldReport()
+                old.struct_size = c.sizeof(OldReport)
+                old.width = 777
+                old.height = 888
+                old.pixels = 0x1234
+                code = lib.qwv_raster_page_report(
+                    doc, 0, 1.0, 1000000, 0,
+                    c.cast(c.byref(old), c.POINTER(Report)))
+                require(code == -1 and old.width == 777 and old.height == 888
+                        and old.pixels == 0x1234 and
+                        old.struct_size == c.sizeof(OldReport),
+                        'the old 56-byte report layout was not rejected '
+                        'without being written')
+                code, _, _, _, _, _, _, _, _, _ = new_raster(
+                    lib, doc, 10000, False)
                 require(code == -11, 'report strict budget did not return -11')
-                code, w, h, length, skipped, truncated, report_coverage = \
+                code, w, h, length, skipped, truncated, report_coverage, \
+                    missing, missing_widgets, needs = \
                     new_raster(lib, doc, 10000, True)
                 require(code == 0 and (w, h) == (200, 50) and
                         length == 40000 and skipped == 0 and truncated == 1 and
                         report_coverage == coverage,
                         'report truncated render changed')
+                require(missing == 0 and missing_widgets == 0 and needs == 0,
+                        'legacy report path reported U03 appearance gaps')
             else:
                 print('report=absent legacy_ok')
         finally:
@@ -323,11 +377,14 @@ def main():
             require(code == 0 and skipped == 1,
                     'legacy corrupt image skip was not reported')
             if has_report:
-                code, w, h, _, skipped, truncated, _ = new_raster(
-                    lib, doc, 1000000, False)
+                code, w, h, _, skipped, truncated, _, missing, \
+                    missing_widgets, needs = new_raster(
+                        lib, doc, 1000000, False)
                 require(code == 0 and (w, h) == (200, 300) and skipped == 1
                         and truncated == 0,
                         'report corrupt image skip was not reported')
+                require(missing == 0 and missing_widgets == 0 and needs == 0,
+                        'legacy report path reported U03 appearance gaps')
             print('corrupt_image_skipped=1')
         finally:
             lib.qwv_close(doc)
@@ -340,11 +397,14 @@ def main():
             if has_report:
                 require(skipped >= 1,
                         'legacy call did not count the corrupt soft-mask image')
-                code, w, h, _, skipped, truncated, _ = new_raster(
-                    lib, doc, 1000000, False)
+                code, w, h, _, skipped, truncated, _, missing, \
+                    missing_widgets, needs = new_raster(
+                        lib, doc, 1000000, False)
                 require(code == 0 and (w, h) == (200, 300) and skipped >= 1
                         and truncated == 0,
                         'report did not count the corrupt soft-mask image')
+                require(missing == 0 and missing_widgets == 0 and needs == 0,
+                        'legacy report path reported U03 appearance gaps')
             print('softmask_corrupt_image_skipped=%d' % skipped)
         finally:
             lib.qwv_close(doc)

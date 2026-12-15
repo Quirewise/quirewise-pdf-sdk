@@ -901,6 +901,7 @@ PageLabelStyle _mapPageLabelStyle(int value) {
       return PageLabelStyle.decimal;
   }
 }
+
 /// 内部三态结果；`null` 表示未检测或无法可靠判断。
 class _DetectedContent {
   const _DetectedContent({
