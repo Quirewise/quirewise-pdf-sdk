@@ -14,7 +14,8 @@ enum QuirewiseRepairLevel {
   final int value;
 }
 
-/// 我们自己的 stable ABI（见 native/quirewise_view_shim.c）。
+/// 我们自己的 stable ABI（见 native/include/quirewise/qwv.h 与
+/// raster/bindings/quirewise_view_shim.c）。
 ///
 /// 只导出 `qwv_*`；Quirewise 的 C 头文件变化不会穿透到这里。
 final class QuirewiseBindings {

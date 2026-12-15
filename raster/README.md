@@ -113,6 +113,35 @@ x64 80 字节）；预算不足仍返回 `ERR_RESOURCE_LIMIT` 且无部分输出
 在 CTest 中逐区域断言。旧 `qwv_*` 符号与 ABI 2 保持不变；新调用端先探测
 `qwv_raster_purpose_mask()` 或新符号，旧库缺能力时不得把屏幕输出当作打印输出。
 
+## qwv 共享库 ABI 与镜像
+
+共享库 `qwv_*` 的规范声明在 [`native/include/quirewise/qwv.h`](../native/include/quirewise/qwv.h)，
+唯一实现是 [`bindings/quirewise_view_shim.c`](bindings/quirewise_view_shim.c)。shim 包含该头，
+并在 x64 上以 `_Static_assert` 固定结构体尺寸与关键字段偏移（`QwvRasterRequest` /
+`QwvRasterReport` 80B、`QwvMetadataInfo` 112B、`QwvPageInfoEx` 112B 等），
+二者在同一构建内编译检查，避免声明与实现漂移。修改 qwv 结构或函数时，先改
+`native/include/quirewise/qwv.h` 与 shim，再同步以下镜像：
+
+- **Dart FFI**：`bindings/dart/lib/src/bindings.dart`（`Qwv*` Struct 与函数签名、
+  `supports*` 能力探测）；旧库回退与路由矩阵见
+  [`bindings/dart/RASTER_DIAGNOSTICS.md`](../bindings/dart/RASTER_DIAGNOSTICS.md)
+  与 [`bindings/dart/MIGRATION-0.64.md`](../bindings/dart/MIGRATION-0.64.md)。
+- **Python 验证脚本**：仓内 `native/tools/verify_security.py`、
+  `verify_metadata.py`、`verify_page_geometry.py`、`verify_cancel.py`、
+  `verify_raster_report.py`、`verify_native.py`。跨卡探针 `verify_shim.py`
+  （314 checks，覆盖 80B request/report、区域/分带、预算、purpose）与
+  `cross_probe.py`（340 checks）目前保留在交付证据中，**尚未入仓**；早期 U04
+  的 301-check `verify_shim.py`（期望 purpose 1/2 返回 `-5`）与 56B 报告脚本
+  已作废，不要复用。
+- **文档**：本文件、[`../view/README.md`](../view/README.md)、
+  [`../bindings/dart/README.md`](../bindings/dart/README.md)、根
+  [`../README.md`](../README.md)。
+
+`qwv` 保持 ABI 2：新增能力一律为加性符号，旧 16 个 `qwv_*` 符号的签名与调用
+约定不变；旧库缺符号时调用方必须探测并按能力回退（见 Dart 迁移文档的旧库回退
+矩阵）。`QUIREWISE_PDF_SDK_VERSION` 为 0.64.0；`native-v*` 发布标签由发布流程
+打在当前候选上。
+
 ## 构建
 
 ```powershell

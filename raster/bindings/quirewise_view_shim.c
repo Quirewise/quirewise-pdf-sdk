@@ -21,14 +21,55 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define QWV_SHARED_EXPORTS 1
+#include "quirewise/qwv.h"
+
 #include "quirewise/core/repair.h"
 #include "quirewise/pdf_raster/pdf_raster.h"
 #include "quirewise/pdf_view/pdf_view.h"
 
-#if defined(_WIN32)
-#  define QWV_API __declspec(dllexport)
-#else
-#  define QWV_API __attribute__((visibility("default")))
+/*
+ * The public qwv ABI lives in native/include/quirewise/qwv.h and is mirrored
+ * by the Dart bindings and the Python verification scripts. Pin the x64
+ * layout here so a change to a struct or field order fails the build instead
+ * of silently drifting from those mirrors.
+ */
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(QwvSecurityInfo) == 24, "QwvSecurityInfo x64 size");
+_Static_assert(sizeof(QwvMetadataInfo) == 112, "QwvMetadataInfo x64 size");
+_Static_assert(sizeof(QwvRasterReport) == 80, "QwvRasterReport x64 size");
+_Static_assert(sizeof(QwvRasterRequest) == 80, "QwvRasterRequest x64 size");
+_Static_assert(sizeof(QwvOutlineEntry) == 48, "QwvOutlineEntry x64 size");
+_Static_assert(sizeof(QwvTextRun) == 80, "QwvTextRun x64 size");
+_Static_assert(sizeof(QwvPageInfoEx) == 112, "QwvPageInfoEx x64 size");
+_Static_assert(sizeof(QwvViewPreferences) == 40, "QwvViewPreferences x64 size");
+_Static_assert(sizeof(QwvPageLabelRange) == 24, "QwvPageLabelRange x64 size");
+_Static_assert(sizeof(QwvPageContentFlags) == 32, "QwvPageContentFlags x64 size");
+
+_Static_assert(offsetof(QwvSecurityInfo, print_permission) == 16,
+               "QwvSecurityInfo.print_permission offset");
+_Static_assert(offsetof(QwvMetadataInfo, title) == 48,
+               "QwvMetadataInfo.title offset");
+_Static_assert(offsetof(QwvRasterReport, coverage) == 52,
+               "QwvRasterReport.coverage offset");
+_Static_assert(offsetof(QwvRasterReport, annotations_missing_appearance) == 56,
+               "QwvRasterReport.annotations_missing_appearance offset");
+_Static_assert(offsetof(QwvRasterReport, widgets_missing_appearance) == 64,
+               "QwvRasterReport.widgets_missing_appearance offset");
+_Static_assert(offsetof(QwvRasterReport, needs_appearances) == 72,
+               "QwvRasterReport.needs_appearances offset");
+_Static_assert(offsetof(QwvRasterRequest, has_region) == 32,
+               "QwvRasterRequest.has_region offset");
+_Static_assert(offsetof(QwvRasterRequest, region_x) == 40,
+               "QwvRasterRequest.region_x offset");
+_Static_assert(offsetof(QwvRasterRequest, operation_id) == 72,
+               "QwvRasterRequest.operation_id offset");
+_Static_assert(offsetof(QwvPageInfoEx, user_unit) == 96,
+               "QwvPageInfoEx.user_unit offset");
+_Static_assert(offsetof(QwvPageInfoEx, has_crop_box) == 104,
+               "QwvPageInfoEx.has_crop_box offset");
+_Static_assert(offsetof(QwvPageContentFlags, unknown_reason) == 24,
+               "QwvPageContentFlags.unknown_reason offset");
 #endif
 
 static char *qwv_strdup(const char *s) {
@@ -86,19 +127,6 @@ QWV_API int qwv_lock_state(void *doc) {
     return (int)qw_pdf_view_lock_state((const QwPdfViewDoc *)doc);
 }
 
-/*
- * Additive capability in ABI 2.  Older libraries do not export this symbol;
- * consumers must probe it and keep the permission unknown when it is absent.
- * The struct is versioned by struct_size and fields are never reordered.
- */
-typedef struct QwvSecurityInfo {
-    size_t struct_size;       /* sizeof(QwvSecurityInfo) on input */
-    int encryption;           /* 0 unknown, 1 none, 2 encrypted */
-    int lock_state;           /* 0 unlocked, 1 locked, 2 wrong password */
-    int print_permission;     /* 0 unknown, 1 allowed, 2 reduced, 3 denied */
-    int session;              /* 0 unknown, 1 none, 2 user, 3 owner */
-} QwvSecurityInfo;
-
 QWV_API int qwv_security_info(void *doc, QwvSecurityInfo *out_info) {
     if (out_info == NULL ||
         out_info->struct_size < sizeof(*out_info)) {
@@ -122,38 +150,6 @@ QWV_API int qwv_security_info(void *doc, QwvSecurityInfo *out_info) {
     out_info->session = (int)info.session;
     return (int)QW_STATUS_OK;
 }
-
-/*
- * Additive capability in ABI 2: document metadata from the opened snapshot.
- * Older libraries do not export qwv_metadata_info/qwv_metadata_free; callers
- * must probe them and keep metadata unknown when they are absent.
- *
- * State values mirror QwPdfViewMetadataInfoState / QwPdfViewMetadataState:
- *   info_state: 0 absent, 1 present, 2 invalid, 3 unavailable
- *   field states: 0 absent, 1 empty, 2 present, 3 invalid, 4 unavailable
- * Strings are malloc-owned UTF-8 copies; release them with qwv_metadata_free().
- * Unlike the view pointers, the copies stay valid after qwv_close()/unlock().
- */
-typedef struct QwvMetadataInfo {
-    size_t struct_size;   /* input: sizeof(QwvMetadataInfo) */
-    int info_state;
-    int title_state;
-    int author_state;
-    int subject_state;
-    int keywords_state;
-    int creator_state;
-    int producer_state;
-    int created_state;
-    int modified_state;
-    char *title;          /* malloc-owned UTF-8, NULL unless state is 1 or 2 */
-    char *author;
-    char *subject;
-    char *keywords;
-    char *creator;
-    char *producer;
-    char *created;        /* raw PDF date string, e.g. D:20261215153000+08'00' */
-    char *modified;
-} QwvMetadataInfo;
 
 static void qwv_metadata_defaults(QwvMetadataInfo *info) {
     info->info_state = 3;
@@ -315,9 +311,6 @@ QWV_API int qwv_raster_page(void *doc, size_t index, double scale,
  * ABI 2 are unchanged; old callers keep legacy screen painting, and a caller
  * that needs PRINT must not fall back to the old symbol.
  */
-#define QWV_RASTER_PURPOSE_VIEW 0
-#define QWV_RASTER_PURPOSE_PRINT 1
-
 QWV_API unsigned qwv_raster_purpose_mask(void) {
     return (1u << QWV_RASTER_PURPOSE_VIEW) |
            (1u << QWV_RASTER_PURPOSE_PRINT);
@@ -395,71 +388,6 @@ QWV_API void qwv_free_pixels(void *pixels) {
  *   bit 3 complete_accounting 本构建对上述阶段的缺失计数完整（含无可用字体/
  *                            字形表的文本 op；不含分配失败与逐字形轮廓失败）
  */
-/*
- * Unified report for qwv_raster_page_report() and qwv_raster_page_ex().
- * The first nine fields are the U02 layout; the U03 appearance diagnostics
- * are appended so one call can carry purpose, skipped operations, truncation
- * and missing appearances together. x64 sizeof = 80.
- *
- * Both entries only require struct_size >= sizeof(QwvRasterReport), write the
- * known 80 bytes and preserve the caller's struct_size, so a future build can
- * append fields while older callers keep working.
- */
-typedef struct QwvRasterReport {
-    size_t struct_size;      /* >= sizeof(QwvRasterReport); future fields append */
-    unsigned char *pixels;   /* malloc-owned; free with qwv_raster_report_free */
-    int width;
-    int height;
-    size_t bytes;
-    size_t ops_applied;
-    size_t ops_skipped;
-    int truncated;           /* 1 = pixel budget dropped bottom rows */
-    uint32_t coverage;       /* QW_PDF_RASTER_DIAG_* mask */
-    size_t annotations_missing_appearance; /* U03: paint but no usable /AP /N */
-    size_t widgets_missing_appearance;     /* U03: Widget subset above */
-    int needs_appearances;                 /* U03: /AcroForm /NeedAppearances */
-} QwvRasterReport;
-
-/*
- * Region request for qwv_raster_page_ex(), display space: origin at the
- * TOP-LEFT of the rotated, cropped page, x right, y down, unit = display
- * point (= user unit * /UserUnit). The shim inverts /Rotate and /UserUnit
- * exactly once into the unrotated PDF user-space viewport.
- *
- * `purpose`: 0 = legacy (historical painting, identical to qwv_raster_page),
- * 1 = VIEW, 2 = PRINT (mapped to the U03 purpose-aware C entry). Values 1/2
- * are never rendered through the legacy path.
- *
- * `operation_id`: 0 = no cancellation; otherwise the id from
- * qwv_operation_open(). The call is wrapped in qw_pdf_view_op_enter()/leave()
- * so a pre-cancelled request returns -12 before page work or budget checks,
- * and an in-flight request observes cancellation at the render/raster
- * checkpoints. A cancelled/invalid operation never returns pixels.
- *
- * x64 sizeof = 80 (U04 72-byte layout plus the appended 8-byte operation_id).
- * `struct_size` must equal sizeof(QwvRasterRequest): unlike the report, the
- * request is an input layout, so appending a field changes its size and older
- * callers must be rebuilt. (An early U04-only 72-byte build is not a supported
- * caller of this unified entry.)
- */
-#define QWV_RASTER_REQUEST_LEGACY 0
-#define QWV_RASTER_REQUEST_VIEW 1
-#define QWV_RASTER_REQUEST_PRINT 2
-
-typedef struct QwvRasterRequest {
-    size_t struct_size;     /* sizeof(QwvRasterRequest) */
-    double scale;           /* device pixels per display point; > 0 */
-    size_t max_pixels;      /* 0 = raster default (4096x4096) */
-    int allow_truncated;    /* 0 or 1 */
-    int purpose;            /* QWV_RASTER_REQUEST_* */
-    int has_region;         /* 0 only together with region_* all zero */
-    double region_x;        /* display points, top-left origin, y down */
-    double region_y;
-    double region_width;
-    double region_height;
-    unsigned long long operation_id; /* 0 = no cancellation */
-} QwvRasterRequest;
-
 QWV_API unsigned int qwv_raster_diagnostic_coverage(void) {
     return (unsigned int)qw_pdf_raster_diagnostic_coverage();
 }
@@ -480,11 +408,6 @@ QWV_API unsigned int qwv_raster_diagnostic_coverage(void) {
  * 需 qwv_operation_release()；最多跟踪 64 个操作（满时回收最旧已完成项）。
  * 旧库缺这些符号时必须探测并报告不支持，不能用旧入口假装可取消。
  */
-#define QWV_CANCEL_CAP_IN_PROGRESS 1u
-#define QWV_CANCEL_CAP_PRE_START 2u
-#define QWV_CANCEL_CAP_IDEMPOTENT 4u
-#define QWV_CANCEL_CAP_STATE_QUERY 8u
-
 QWV_API unsigned int qwv_cancel_capabilities(void) {
     return QWV_CANCEL_CAP_IN_PROGRESS | QWV_CANCEL_CAP_PRE_START |
            QWV_CANCEL_CAP_IDEMPOTENT | QWV_CANCEL_CAP_STATE_QUERY;
@@ -823,16 +746,6 @@ QWV_API void qwv_close(void *doc) {
 /* ------------------------------------------------------------------ */
 /* 目录（压平成深度优先数组）                                            */
 
-typedef struct QwvOutlineEntry {
-    char *title;          /* malloc-owned UTF-8, may be NULL */
-    size_t page_index;
-    int depth;            /* 0 = 顶层 */
-    int has_destination;
-    int has_xy;
-    double x;
-    double y;
-} QwvOutlineEntry;
-
 static size_t qwv_outline_count(const QwPdfViewOutlineItem *items, size_t count) {
     size_t total = count;
     for (size_t i = 0; i < count; i++) {
@@ -899,19 +812,6 @@ QWV_API void qwv_outline_free(QwvOutlineEntry *entries, size_t count) {
 /* ------------------------------------------------------------------ */
 /* 页文本（压平成 run 数组；坐标 y 向上）                                */
 
-typedef struct QwvTextRun {
-    double x0;
-    double y0;
-    double x1;
-    double y1;
-    char *text;           /* malloc-owned UTF-8, may be NULL for image runs */
-    char *font_name;      /* malloc-owned, may be NULL */
-    double font_size;
-    uint32_t color;
-    size_t line_id;
-    int is_image;
-} QwvTextRun;
-
 QWV_API int qwv_page_text(void *doc, size_t index, QwvTextRun **out_runs,
                          size_t *out_count) {
     if (doc == NULL || out_runs == NULL || out_count == NULL) {
@@ -968,31 +868,6 @@ QWV_API void qwv_page_text_free(QwvTextRun *runs, size_t count) {
 /* ------------------------------------------------------------------ */
 /* 页面几何、查看器偏好与逻辑页码（ABI 2 追加能力）                      */
 
-/*
- * Extended page geometry. The historical qwv_page_info() only exposes the
- * display size and rotation; this additive symbol also returns the raw boxes
- * and /UserUnit. Raw boxes are unrotated PDF user-space points (before
- * /UserUnit); width/height are the display size in display points with
- * /UserUnit applied exactly once. Older libraries do not export this symbol.
- */
-typedef struct QwvPageInfoEx {
-    size_t struct_size;   /* input: sizeof(QwvPageInfoEx); output: size written */
-    size_t index;         /* real 0-based page index */
-    double media_x0;
-    double media_y0;
-    double media_x1;
-    double media_y1;
-    double crop_x0;       /* raw effective CropBox; equals MediaBox when absent */
-    double crop_y0;
-    double crop_x1;
-    double crop_y1;
-    double width;         /* display width: rotated CropBox * /UserUnit (once) */
-    double height;        /* display height: rotated CropBox * /UserUnit (once) */
-    double user_unit;     /* /UserUnit, 1.0 by default */
-    int has_crop_box;     /* 1 when /CropBox is present */
-    int rotation;         /* normalized 0/90/180/270, clockwise */
-} QwvPageInfoEx;
-
 QWV_API int qwv_page_info_ex(void *doc, size_t index, QwvPageInfoEx *out_info) {
     if (out_info == NULL || out_info->struct_size < sizeof(*out_info)) {
         return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
@@ -1024,22 +899,6 @@ QWV_API int qwv_page_info_ex(void *doc, size_t index, QwvPageInfoEx *out_info) {
     return (int)QW_STATUS_OK;
 }
 
-/*
- * Catalog /ViewerPreferences subset. `print_scaling_none` is 1 only for
- * /PrintScaling /None; an absent or different value is 0 (viewer default).
- * This preference is independent of the effective print permission.
- */
-typedef struct QwvViewPreferences {
-    size_t struct_size;    /* input: sizeof(QwvViewPreferences) */
-    int hide_toolbar;
-    int hide_menubar;
-    int hide_window_ui;
-    int fit_window;
-    int display_doc_title;
-    int direction;         /* 0 L2R, 1 R2L */
-    int print_scaling_none;
-} QwvViewPreferences;
-
 QWV_API int qwv_view_preferences(void *doc, QwvViewPreferences *out_prefs) {
     if (out_prefs == NULL || out_prefs->struct_size < sizeof(*out_prefs)) {
         return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
@@ -1063,19 +922,6 @@ QWV_API int qwv_view_preferences(void *doc, QwvViewPreferences *out_prefs) {
     out_prefs->print_scaling_none = prefs.print_scaling_none;
     return (int)QW_STATUS_OK;
 }
-
-/*
- * One /PageLabels range. `start_page` is the real 0-based page index; the
- * logical label is derived from prefix/style/start_number. `prefix` is
- * malloc-owned and released by qwv_page_labels_free().
- */
-typedef struct QwvPageLabelRange {
-    size_t start_page;
-    int style;             /* 0 decimal, 1 upper roman, 2 lower roman,
-                            * 3 upper alpha, 4 lower alpha */
-    int start_number;      /* /St, default 1 */
-    char *prefix;          /* malloc-owned /P, never NULL (may be "") */
-} QwvPageLabelRange;
 
 QWV_API void qwv_page_labels_free(QwvPageLabelRange *ranges, size_t count) {
     size_t i;
@@ -1130,21 +976,6 @@ QWV_API int qwv_page_labels(void *doc, QwvPageLabelRange **out_ranges,
     return (int)QW_STATUS_OK;
 }
 
-/*
- * 页面内容标志（ABI 2 追加导出，旧符号与调用约定不变）。
- * 各字段为三态：-1 未确定/无法可靠判断，0 无，1 有。调用方必须把 -1
- * 当作未知，不得当作 false。out_flags->struct_size 由调用方填入
- * sizeof(QwvPageContentFlags)，只校验下限以便后续追加字段。
- */
-typedef struct QwvPageContentFlags {
-    size_t struct_size;
-    int has_text;
-    int has_visible_text;
-    int has_searchable_text;
-    int has_transparency;
-    unsigned int unknown_reason;
-} QwvPageContentFlags;
-
 QWV_API int qwv_page_content_flags(void *doc, size_t index,
                                    QwvPageContentFlags *out_flags) {
     QwPdfViewPageContentFlags view;
@@ -1175,5 +1006,5 @@ QWV_API int qwv_page_content_flags(void *doc, size_t index,
 }
 
 QWV_API int qwv_abi_version(void) {
-    return 2;
+    return QWV_ABI_VERSION;
 }

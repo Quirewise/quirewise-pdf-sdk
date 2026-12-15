@@ -21,7 +21,7 @@ quirewise-pdf  →  view  →  render  →  raster
 - [`render/README.md`](render/README.md)：内容流 → 版本化显示列表。
 - [`raster/README.md`](raster/README.md)：光栅器、区域/预算/截断、purpose 数值对照表、缩略图、qwv 公共头与镜像清单。
 - Dart 绑定：[`bindings/dart/README.md`](bindings/dart/README.md)（English）、[`bindings/dart/README.zh-CN.md`](bindings/dart/README.zh-CN.md)（简体中文）、[`bindings/dart/MIGRATION-0.64.md`](bindings/dart/MIGRATION-0.64.md)（0.63 → 0.64 破坏性变更与迁移示例）、[`bindings/dart/RASTER_DIAGNOSTICS.md`](bindings/dart/RASTER_DIAGNOSTICS.md)（光栅完整性、错误映射与旧库回退）。
-- 变更记录：[`CHANGELOG.md`](CHANGELOG.md)；动态库封装与验证脚本见 `native/`。
+- 变更记录：[`CHANGELOG.md`](CHANGELOG.md)；共享库 ABI 声明：[`native/include/quirewise/qwv.h`](native/include/quirewise/qwv.h)；动态库封装与验证脚本见 `native/`。
 
 ## 为什么合并
 

@@ -27,6 +27,7 @@ add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../raster" "${CMAKE_BINARY_DIR}/quir
 
 add_library(quirewise_view SHARED "${CMAKE_CURRENT_LIST_DIR}/../raster/bindings/quirewise_view_shim.c")
 target_link_libraries(quirewise_view PRIVATE Quirewise::PdfRaster)
+target_include_directories(quirewise_view PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
 set_target_properties(quirewise_view PROPERTIES
     OUTPUT_NAME quirewise
     C_STANDARD 11
