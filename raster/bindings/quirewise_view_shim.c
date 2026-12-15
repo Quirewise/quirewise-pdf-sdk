@@ -31,6 +31,14 @@
 #  define QWV_API __attribute__((visibility("default")))
 #endif
 
+static char *qwv_strdup(const char *s) {
+    if (s == NULL) return NULL;
+    size_t n = strlen(s) + 1;
+    char *out = (char *)malloc(n);
+    if (out != NULL) memcpy(out, s, n);
+    return out;
+}
+
 /* ------------------------------------------------------------------ */
 /* 文档                                                                */
 
@@ -112,6 +120,130 @@ QWV_API int qwv_security_info(void *doc, QwvSecurityInfo *out_info) {
     out_info->lock_state = (int)info.lock_state;
     out_info->print_permission = (int)info.print_permission;
     out_info->session = (int)info.session;
+    return (int)QW_STATUS_OK;
+}
+
+/*
+ * Additive capability in ABI 2: document metadata from the opened snapshot.
+ * Older libraries do not export qwv_metadata_info/qwv_metadata_free; callers
+ * must probe them and keep metadata unknown when they are absent.
+ *
+ * State values mirror QwPdfViewMetadataInfoState / QwPdfViewMetadataState:
+ *   info_state: 0 absent, 1 present, 2 invalid, 3 unavailable
+ *   field states: 0 absent, 1 empty, 2 present, 3 invalid, 4 unavailable
+ * Strings are malloc-owned UTF-8 copies; release them with qwv_metadata_free().
+ * Unlike the view pointers, the copies stay valid after qwv_close()/unlock().
+ */
+typedef struct QwvMetadataInfo {
+    size_t struct_size;   /* input: sizeof(QwvMetadataInfo) */
+    int info_state;
+    int title_state;
+    int author_state;
+    int subject_state;
+    int keywords_state;
+    int creator_state;
+    int producer_state;
+    int created_state;
+    int modified_state;
+    char *title;          /* malloc-owned UTF-8, NULL unless state is 1 or 2 */
+    char *author;
+    char *subject;
+    char *keywords;
+    char *creator;
+    char *producer;
+    char *created;        /* raw PDF date string, e.g. D:20261215153000+08'00' */
+    char *modified;
+} QwvMetadataInfo;
+
+static void qwv_metadata_defaults(QwvMetadataInfo *info) {
+    info->info_state = 3;
+    info->title_state = 4;
+    info->author_state = 4;
+    info->subject_state = 4;
+    info->keywords_state = 4;
+    info->creator_state = 4;
+    info->producer_state = 4;
+    info->created_state = 4;
+    info->modified_state = 4;
+    info->title = NULL;
+    info->author = NULL;
+    info->subject = NULL;
+    info->keywords = NULL;
+    info->creator = NULL;
+    info->producer = NULL;
+    info->created = NULL;
+    info->modified = NULL;
+}
+
+QWV_API void qwv_metadata_free(QwvMetadataInfo *info) {
+    if (info == NULL || info->struct_size < sizeof(*info)) return;
+    free(info->title);
+    free(info->author);
+    free(info->subject);
+    free(info->keywords);
+    free(info->creator);
+    free(info->producer);
+    free(info->created);
+    free(info->modified);
+    info->title = NULL;
+    info->author = NULL;
+    info->subject = NULL;
+    info->keywords = NULL;
+    info->creator = NULL;
+    info->producer = NULL;
+    info->created = NULL;
+    info->modified = NULL;
+}
+
+QWV_API int qwv_metadata_info(void *doc, QwvMetadataInfo *out_info) {
+    QwPdfViewMetadata metadata;
+    QwStatus status;
+    int failed = 0;
+
+    if (out_info == NULL || out_info->struct_size < sizeof(*out_info)) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    qwv_metadata_defaults(out_info);
+    if (doc == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+
+    memset(&metadata, 0, sizeof(metadata));
+    metadata.struct_size = sizeof(metadata);
+    status = qw_pdf_view_metadata((const QwPdfViewDoc *)doc, &metadata);
+    if (status != QW_STATUS_OK) return (int)status;
+
+    out_info->info_state = (int)metadata.info_state;
+    out_info->title_state = (int)metadata.title_state;
+    out_info->author_state = (int)metadata.author_state;
+    out_info->subject_state = (int)metadata.subject_state;
+    out_info->keywords_state = (int)metadata.keywords_state;
+    out_info->creator_state = (int)metadata.creator_state;
+    out_info->producer_state = (int)metadata.producer_state;
+    out_info->created_state = (int)metadata.created_state;
+    out_info->modified_state = (int)metadata.modified_state;
+
+    out_info->title = qwv_strdup(metadata.title);
+    out_info->author = qwv_strdup(metadata.author);
+    out_info->subject = qwv_strdup(metadata.subject);
+    out_info->keywords = qwv_strdup(metadata.keywords);
+    out_info->creator = qwv_strdup(metadata.creator);
+    out_info->producer = qwv_strdup(metadata.producer);
+    out_info->created = qwv_strdup(metadata.created);
+    out_info->modified = qwv_strdup(metadata.modified);
+    if ((metadata.title != NULL && out_info->title == NULL) ||
+        (metadata.author != NULL && out_info->author == NULL) ||
+        (metadata.subject != NULL && out_info->subject == NULL) ||
+        (metadata.keywords != NULL && out_info->keywords == NULL) ||
+        (metadata.creator != NULL && out_info->creator == NULL) ||
+        (metadata.producer != NULL && out_info->producer == NULL) ||
+        (metadata.created != NULL && out_info->created == NULL) ||
+        (metadata.modified != NULL && out_info->modified == NULL)) {
+        failed = 1;
+    }
+    if (failed) {
+        qwv_metadata_free(out_info);
+        qwv_metadata_defaults(out_info);
+        return (int)QW_STATUS_ERR_OUT_OF_MEMORY;
+    }
     return (int)QW_STATUS_OK;
 }
 
@@ -536,14 +668,6 @@ typedef struct QwvOutlineEntry {
     double x;
     double y;
 } QwvOutlineEntry;
-
-static char *qwv_strdup(const char *s) {
-    if (s == NULL) return NULL;
-    size_t n = strlen(s) + 1;
-    char *out = (char *)malloc(n);
-    if (out != NULL) memcpy(out, s, n);
-    return out;
-}
 
 static size_t qwv_outline_count(const QwPdfViewOutlineItem *items, size_t count) {
     size_t total = count;

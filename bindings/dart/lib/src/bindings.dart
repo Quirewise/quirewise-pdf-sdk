@@ -115,7 +115,21 @@ final class QuirewiseBindings {
           .lookupFunction<
             Void Function(Pointer<QwvTextRun>, Size),
             void Function(Pointer<QwvTextRun>, int)
-          >('qwv_page_text_free');
+          >('qwv_page_text_free'),
+      _metadataInfo =
+          lib.providesSymbol('qwv_metadata_info') &&
+              lib.providesSymbol('qwv_metadata_free')
+          ? lib.lookupFunction<_MetadataInfoNative, _MetadataInfoDart>(
+              'qwv_metadata_info',
+            )
+          : null,
+      _metadataFree =
+          lib.providesSymbol('qwv_metadata_info') &&
+              lib.providesSymbol('qwv_metadata_free')
+          ? lib.lookupFunction<_MetadataFreeNative, _MetadataFreeDart>(
+              'qwv_metadata_free',
+            )
+          : null;
 
   final int Function() abiVersion;
   final _OpenDart _open;
@@ -139,6 +153,8 @@ final class QuirewiseBindings {
   final void Function(Pointer<QwvOutlineEntry>, int) _outlineFree;
   final _PageTextDart _pageText;
   final void Function(Pointer<QwvTextRun>, int) _pageTextFree;
+  final _MetadataInfoDart? _metadataInfo;
+  final _MetadataFreeDart? _metadataFree;
 
   static QuirewiseBindings? _cached;
 
@@ -195,6 +211,49 @@ final class QuirewiseBindings {
   int? documentBytes(Pointer<Void> doc) => _documentBytes?.call(doc);
 
   int? repairCount(Pointer<Void> doc) => _repairCount?.call(doc);
+
+  /// Whether the loaded ABI 2 library exports the additive document metadata
+  /// query. Older libraries do not; callers keep metadata unknown in that case.
+  bool get supportsMetadata => _metadataInfo != null && _metadataFree != null;
+
+  /// Reads the metadata snapshot of [doc], copying every native string into a
+  /// Dart value before freeing the temporary native allocation. Returns null
+  /// when the library lacks the query or the native call fails.
+  RawMetadataInfo? metadataInfo(Pointer<Void> doc) {
+    final query = _metadataInfo;
+    final release = _metadataFree;
+    if (query == null || release == null) return null;
+    final info = calloc<QwvMetadataInfo>();
+    try {
+      info.ref.structSize = sizeOf<QwvMetadataInfo>();
+      if (query(doc, info) != 0) return null;
+      String? text(Pointer<Utf8> pointer) =>
+          pointer == nullptr ? null : pointer.toDartString();
+      final raw = info.ref;
+      return (
+        infoState: raw.infoState,
+        titleState: raw.titleState,
+        title: text(raw.title),
+        authorState: raw.authorState,
+        author: text(raw.author),
+        subjectState: raw.subjectState,
+        subject: text(raw.subject),
+        keywordsState: raw.keywordsState,
+        keywords: text(raw.keywords),
+        creatorState: raw.creatorState,
+        creator: text(raw.creator),
+        producerState: raw.producerState,
+        producer: text(raw.producer),
+        createdState: raw.createdState,
+        created: text(raw.created),
+        modifiedState: raw.modifiedState,
+        modified: text(raw.modified),
+      );
+    } finally {
+      release(info);
+      calloc.free(info);
+    }
+  }
 
   int unlock(Pointer<Void> doc, Pointer<Utf8> password) =>
       _unlock(doc, password);
@@ -374,7 +433,7 @@ final class QwvTextRun extends Struct {
   external int isImage;
 }
 
-/// 与 `QwvSecurityInfo` 逐字段对应；新增能力，字段顺序不可变。
+/// 与 QwvSecurityInfo 逐字段对应；新增能力，字段顺序不可变。
 final class QwvSecurityInfo extends Struct {
   @Size()
   external int structSize;
@@ -392,9 +451,10 @@ final class QwvSecurityInfo extends Struct {
   external int session;
 }
 
-/// 与 `QwvRasterRequest` 逐字段对应（`struct_size` 必须为布局大小）。
+/// 与 QwvRasterRequest 逐字段对应（struct_size 必须为布局大小）。
 ///
-/// `region_*` 是显示空间（旋转裁剪后页面左上原点、y 向下）的显示点坐标；
+/// 
+egion_* 是显示空间（旋转裁剪后页面左上原点、y 向下）的显示点坐标；
 /// 区域判定与越界裁剪在原生侧完成。
 final class QwvRasterRequest extends Struct {
   @Size()
@@ -428,11 +488,11 @@ final class QwvRasterRequest extends Struct {
   external double regionHeight;
 }
 
-/// 与 `QwvRasterReport` 逐字段对应（`struct_size` 至少为布局大小）。
+/// 与 QwvRasterReport 逐字段对应（struct_size 至少为布局大小）。
 ///
-/// 前 9 字段为 U02 布局，尾部为 U03 外观诊断字段；legacy 路径下 `coverage`
-/// 与 U03 字段按实现填 0。像素缓冲用 `qwv_raster_report_free` 或
-/// `qwv_free_pixels` 释放。
+/// 前 9 字段为 U02 布局，尾部为 U03 外观诊断字段；legacy 路径下 coverage
+/// 与 U03 字段按实现填 0。像素缓冲用 qwv_raster_report_free 或
+/// qwv_free_pixels 释放。
 final class QwvRasterReport extends Struct {
   @Size()
   external int structSize;
@@ -468,6 +528,77 @@ final class QwvRasterReport extends Struct {
 
   @Int32()
   external int needsAppearances;
+}
+
+/// Raw metadata state/string tuple copied out of the native query.
+typedef RawMetadataInfo = ({
+  int infoState,
+  int titleState,
+  String? title,
+  int authorState,
+  String? author,
+  int subjectState,
+  String? subject,
+  int keywordsState,
+  String? keywords,
+  int creatorState,
+  String? creator,
+  int producerState,
+  String? producer,
+  int createdState,
+  String? created,
+  int modifiedState,
+  String? modified,
+});
+
+/// 与 QwvMetadataInfo 逐字段对应（ABI 2 追加能力）。
+final class QwvMetadataInfo extends Struct {
+  @Size()
+  external int structSize;
+
+  @Int32()
+  external int infoState;
+
+  @Int32()
+  external int titleState;
+
+  @Int32()
+  external int authorState;
+
+  @Int32()
+  external int subjectState;
+
+  @Int32()
+  external int keywordsState;
+
+  @Int32()
+  external int creatorState;
+
+  @Int32()
+  external int producerState;
+
+  @Int32()
+  external int createdState;
+
+  @Int32()
+  external int modifiedState;
+
+  external Pointer<Utf8> title;
+
+  external Pointer<Utf8> author;
+
+  external Pointer<Utf8> subject;
+
+  external Pointer<Utf8> keywords;
+
+  external Pointer<Utf8> creator;
+
+  external Pointer<Utf8> producer;
+
+  external Pointer<Utf8> created;
+
+  external Pointer<Utf8> modified;
+}
 }
 
 typedef _OpenNative =
@@ -594,6 +725,14 @@ typedef _PageTextDart =
       Pointer<Pointer<QwvTextRun>>,
       Pointer<UintPtr>,
     );
+
+typedef _MetadataInfoNative =
+    Int32 Function(Pointer<Void>, Pointer<QwvMetadataInfo>);
+typedef _MetadataInfoDart =
+    int Function(Pointer<Void>, Pointer<QwvMetadataInfo>);
+
+typedef _MetadataFreeNative = Void Function(Pointer<QwvMetadataInfo>);
+typedef _MetadataFreeDart = void Function(Pointer<QwvMetadataInfo>);
 
 /// native 库缺失时抛出；组合根据此回退到 Mock。
 class QuirewiseLibraryMissing implements Exception {

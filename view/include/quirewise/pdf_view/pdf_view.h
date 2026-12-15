@@ -519,6 +519,71 @@ QW_API void qw_pdf_view_page_labels_free(QwPdfViewPageLabel *items,
 QW_API QwStatus qw_pdf_view_preferences(const QwPdfViewDoc *doc,
                                         QwPdfViewPreferences *out_prefs);
 
+/*
+ * Document metadata snapshot read from the opened document's /Info
+ * dictionary.  Values are decoded with the PDF parser's existing metadata
+ * decoder (PDFDocEncoding, UTF-16BE with BOM, or UTF-8 with BOM) into UTF-8;
+ * no path is reopened and no page content is extracted.
+ *
+ * The snapshot is decoded once when the handle is opened (and again after a
+ * successful qw_pdf_view_unlock()), so repeated queries neither touch the file
+ * nor grow the document arena.  Strings are borrowed from the handle arena:
+ * they must not be freed and stay valid until qw_pdf_view_close() or the next
+ * successful qw_pdf_view_unlock().
+ */
+typedef enum QwPdfViewMetadataState {
+    QW_PDF_VIEW_METADATA_ABSENT = 0,     /* /Info or the key is missing */
+    QW_PDF_VIEW_METADATA_EMPTY = 1,      /* present, decodes to zero bytes */
+    QW_PDF_VIEW_METADATA_PRESENT = 2,    /* present, non-empty UTF-8 */
+    QW_PDF_VIEW_METADATA_INVALID = 3,    /* present but unusable: wrong type,
+                                            embedded NUL, invalid UTF-8, or
+                                            over the field size limit */
+    QW_PDF_VIEW_METADATA_UNAVAILABLE = 4 /* encrypted and locked */
+} QwPdfViewMetadataState;
+
+/* State of the /Info dictionary as a whole. */
+typedef enum QwPdfViewMetadataInfoState {
+    QW_PDF_VIEW_METADATA_INFO_ABSENT = 0,      /* trailer has no /Info */
+    QW_PDF_VIEW_METADATA_INFO_PRESENT = 1,     /* /Info is a dictionary */
+    QW_PDF_VIEW_METADATA_INFO_INVALID = 2,     /* /Info is broken or not a dict */
+    QW_PDF_VIEW_METADATA_INFO_UNAVAILABLE = 3  /* encrypted and locked */
+} QwPdfViewMetadataInfoState;
+
+/* Raw PDF string bytes accepted for one field; larger fields are INVALID. */
+#define QW_PDF_VIEW_METADATA_MAX_FIELD_BYTES 65536u
+
+typedef struct QwPdfViewMetadata {
+    size_t struct_size;      /* sizeof(QwPdfViewMetadata) */
+    QwPdfViewMetadataInfoState info_state;
+    QwPdfViewMetadataState title_state;
+    QwPdfViewMetadataState author_state;
+    QwPdfViewMetadataState subject_state;
+    QwPdfViewMetadataState keywords_state;
+    QwPdfViewMetadataState creator_state;
+    QwPdfViewMetadataState producer_state;
+    QwPdfViewMetadataState created_state;
+    QwPdfViewMetadataState modified_state;
+    const char *title;       /* /Title, UTF-8; NULL unless EMPTY/PRESENT */
+    const char *author;      /* /Author, UTF-8 */
+    const char *subject;     /* /Subject, UTF-8 */
+    const char *keywords;    /* /Keywords, UTF-8 */
+    const char *creator;     /* /Creator, UTF-8 */
+    const char *producer;    /* /Producer, UTF-8 */
+    const char *created;     /* /CreationDate, raw PDF date string */
+    const char *modified;    /* /ModDate, raw PDF date string */
+} QwPdfViewMetadata;
+
+/*
+ * Fills `out_metadata` with the metadata cached for the opened snapshot.
+ * A malformed or oversized field only changes its own state; page queries
+ * keep working afterwards.  Missing /Info, malformed /Info and a locked
+ * encrypted document all return QW_STATUS_OK and are reported by the states.
+ * Returns QW_STATUS_ERR_INVALID_ARGUMENT for a NULL handle or output; when the
+ * output is provided it then reports UNAVAILABLE, never ABSENT/EMPTY.
+ */
+QW_API QwStatus qw_pdf_view_metadata(const QwPdfViewDoc *doc,
+                                     QwPdfViewMetadata *out_metadata);
+
 /* Outline (bookmark) node. Children are malloc-owned and recursively freed. */
 typedef struct QwPdfViewOutlineItem {
     char *title;             /* malloc-owned UTF-8 */

@@ -93,6 +93,23 @@ find_package(QuirewisePdfRaster CONFIG REQUIRED)
 符号时，Dart 绑定把加密事实、打印权限和会话身份保持为未知，而不是当作未加密
 或允许。
 
+## 文档元数据
+
+`qw_pdf_view_metadata()` 从已打开句柄的同一内存快照读取 `/Info`：标题、作者、
+主题、关键词、创建者、生成程序、创建日期与修改日期。字符串复用解析器的元数据
+解码逻辑（PDFDocEncoding、带 BOM 的 UTF-16BE、带 BOM 的 UTF-8）并统一返回
+UTF-8；不按路径重开、不提取页面内容。`/Title`、`/Author` 等字段各自报告
+`ABSENT`、`EMPTY`、`PRESENT`、`INVALID` 或 `UNAVAILABLE`：缺失、空字符串、
+损坏/超长字段（单字段原始数据上限 64 KiB）和加密锁定分别有明确状态，互不混淆。
+一个损坏字段只影响自身，页码与页面查询不受影响。日期按 PDF 原始字符串返回
+（例如 `D:20261215153000+08'00'`），时区后缀原样保留。
+
+返回值中的字符串指针借用句柄 arena，在 `qw_pdf_view_close()` 或下一次成功的
+`qw_pdf_view_unlock()` 之前有效，无需也不能由调用方释放。动态库 `qwv` 保持
+ABI 2；新符号 `qwv_metadata_info` / `qwv_metadata_free` 按需探测，返回的
+字符串是调用方拥有、需用 `qwv_metadata_free()` 释放的 UTF-8 副本。旧库缺少
+这两个符号时 Dart 绑定把元数据保持为 `unknown`，`title`/`author` 仍为 `null`。
+
 ## 版本与发布
 
 - `VERSION` / `version.cmake` 是唯一版本源；三个组件的 `project(... VERSION ...)`

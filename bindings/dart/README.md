@@ -55,6 +55,33 @@ the security query.  The same fallback keeps `printPermission` and `session`
 unknown; it never turns them into "allowed".  `/PrintScaling` is a viewer
 preference and is not part of the permission.
 
+`DocumentInfo.metadata` carries the `/Info` snapshot decoded when the document
+was opened: `title`, `author`, `subject`, `keywords`, `creator`, `producer`,
+`created` and `modified` (raw PDF date strings such as
+`D:20261215153000+08'00'`, so time-zone suffixes are preserved). Each field is a
+`MetadataField` whose `state` distinguishes `absent` (missing key, `null`
+value), `empty` (present, `''`), `present` (non-empty UTF-8), `invalid` (wrong
+PDF type, embedded NUL, invalid UTF-8 or over the 64 KiB field limit) and
+`unavailable` (encrypted and locked). `info.title` and `info.author` keep the
+simple nullable-string shape: `null` for missing/unreadable, `''` for empty.
+
+```dart
+final info = await pdf.open(path);
+final title = info.metadata.title;
+if (title.state == MetadataState.present) {
+  print(title.value); // UTF-8 Dart string, still readable after close()
+}
+if (info.metadata.infoState == MetadataInfoState.unavailable) {
+  // Encrypted and locked: reopen with a password to read metadata.
+}
+```
+
+The metadata is decoded from the same in-memory snapshot that `open()` already
+holds, so replacing or deleting the file afterwards does not change it. The
+strings are Dart copies; they are not tied to the native handle lifetime. With
+an older ABI 2 library that lacks `qwv_metadata_info`, every field stays
+`unknown` and `title`/`author` stay `null`.
+
 ## Build and verify
 
 From the SDK root on Linux, use Git, CMake 3.21+, Ninja, a C compiler, Python 3.10+ and Dart. The build uses the checked-out SDK and [pinned dependencies](../../native/sources.lock.json). For Windows use clang-cl in an x64 MSVC environment and substitute `dist/quirewise.dll` as shown in [CI](../../.github/workflows/native.yml).
@@ -64,6 +91,8 @@ python native/tools/clone_quirewise.py
 python native/tools/build_native.py
 python native/tools/verify_native.py dist/libquirewise.so --fixture build/smoke.pdf
 python native/tools/verify_security.py dist/libquirewise.so
+
+python native/tools/verify_metadata.py dist/libquirewise.so
 export QUIREWISE_DLL="$PWD/dist/libquirewise.so"
 export QUIREWISE_TEST_PDF="$PWD/build/smoke.pdf"
 cd bindings/dart

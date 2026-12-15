@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'document_metadata.dart';
 import 'outline.dart';
 
 /// 引擎错误码。与 `QwvStatus` 一一对应，**顺序不可变**：
@@ -103,11 +104,18 @@ class DocumentInfo {
     this.author,
     this.security = const DocumentSecurity(),
     this.repairCount,
+    this.metadata = const DocumentMetadata(),
   });
 
   final String path;
   final int pageCount;
+
+  /// `/Title` decoded as UTF-8 from the opened snapshot. `null` when the field
+  /// is missing or unreadable; `''` when it is present and empty. [metadata]
+  /// distinguishes those cases.
   final String? title;
+
+  /// `/Author` decoded as UTF-8 from the opened snapshot; see [title].
   final String? author;
 
   /// Independent encryption state, unlock state, print permission and session
@@ -125,6 +133,10 @@ class DocumentInfo {
 
   /// 打开时实际执行的修复动作数。引擎未提供此信息时为 null。
   final int? repairCount;
+
+  /// Full metadata snapshot taken when the document was opened. Kept as Dart
+  /// values, so it remains readable after the document is closed.
+  final DocumentMetadata metadata;
 }
 
 /// 本次位图结果能依赖的原生诊断范围。

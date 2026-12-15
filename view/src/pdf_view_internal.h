@@ -27,7 +27,11 @@ struct QwPdfViewDoc {
     struct QwPdfViewFontProgramCache *font_programs;
     atomic_int refcount;
     atomic_size_t allocated; /* bytes outstanding in caller-owned snapshots */
+    QwPdfViewMetadata metadata; /* decoded once for the current snapshot */
 };
+
+/* Decodes the /Info metadata of the current snapshot into doc->metadata. */
+void qw_pdf_view_metadata_load(QwPdfViewDoc *doc);
 
 struct QwPdfViewScope {
     QwPdfViewDoc *doc;

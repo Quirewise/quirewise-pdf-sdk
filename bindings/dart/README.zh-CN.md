@@ -52,6 +52,29 @@ switch (info.security.printPermission) {
 `session` 保持为未知，绝不转成“允许”。`/PrintScaling` 是查看器偏好，不属于
 权限位。
 
+`DocumentInfo.metadata` 保存打开时从 `/Info` 读出的快照：`title`、`author`、
+`subject`、`keywords`、`creator`、`producer`、`created`、`modified`（原始 PDF
+日期字符串，例如 `D:20261215153000+08'00'`，时区后缀原样保留）。每个字段是
+`MetadataField`，其 `state` 区分 `absent`（缺失，值为 `null`）、`empty`（存在但
+为空串）、`present`（非空 UTF-8）、`invalid`（类型错误、内嵌 NUL、非法 UTF-8
+或超过 64 KiB 字段上限）与 `unavailable`（加密且锁定）。`info.title` /
+`info.author` 仍是可空字符串：缺失或不可读为 `null`，空串为 `''`。
+
+```dart
+final info = await pdf.open(path);
+final title = info.metadata.title;
+if (title.state == MetadataState.present) {
+  print(title.value); // UTF-8 Dart 字符串，close() 后仍可读
+}
+if (info.metadata.infoState == MetadataInfoState.unavailable) {
+  // 加密且锁定：带密码重新 open 才能读取元数据。
+}
+```
+
+元数据取自 `open()` 已持有的同一内存快照，之后移动、替换或删除原文件都不会
+改变它。字符串是 Dart 值副本，不依赖原生句柄生命周期。旧 ABI 2 动态库缺少
+`qwv_metadata_info` 时，所有字段保持 `unknown`，`title`/`author` 为 `null`。
+
 ## 构建与验证
 
 在 Linux 上准备 Git、CMake 3.21+、Ninja、C 编译器、Python 3.10+ 和 Dart。从 SDK 根目录运行以下命令，构建使用当前 SDK 和[锁定的依赖](../../native/sources.lock.json)。Windows 使用 x64 MSVC 环境和 clang-cl，动态库路径换成 `dist/quirewise.dll`，详见[双平台测试](../../.github/workflows/native.yml)。
@@ -61,6 +84,8 @@ python native/tools/clone_quirewise.py
 python native/tools/build_native.py
 python native/tools/verify_native.py dist/libquirewise.so --fixture build/smoke.pdf
 python native/tools/verify_security.py dist/libquirewise.so
+
+python native/tools/verify_metadata.py dist/libquirewise.so
 export QUIREWISE_DLL="$PWD/dist/libquirewise.so"
 export QUIREWISE_TEST_PDF="$PWD/build/smoke.pdf"
 cd bindings/dart

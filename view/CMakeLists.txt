@@ -46,7 +46,8 @@ add_library(quirewise_pdf_view ${QW_LIBRARY_TYPE}
     src/pdf_view.c
     src/pdf_view_security.c
     src/pdf_view_annotations.c
-    src/pdf_view_oc.c)
+    src/pdf_view_oc.c
+    src/pdf_view_metadata.c)
 add_library(Quirewise::PdfView ALIAS quirewise_pdf_view)
 set_target_properties(quirewise_pdf_view PROPERTIES
     EXPORT_NAME PdfView
@@ -119,6 +120,19 @@ if(BUILD_TESTING)
     add_test(NAME quirewise_pdf_view_security_test
         COMMAND quirewise_pdf_view_security_test)
     set_tests_properties(quirewise_pdf_view_security_test PROPERTIES
+        ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_view_metadata_test tests/pdf_view_metadata_test.c)
+    target_compile_features(quirewise_pdf_view_metadata_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_view_metadata_test PRIVATE Quirewise::PdfView)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_view_metadata_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_view_metadata_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_view_metadata_test
+        COMMAND quirewise_pdf_view_metadata_test)
+    set_tests_properties(quirewise_pdf_view_metadata_test PROPERTIES
         ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
 
     add_executable(quirewise_text_layer_example examples/text_layer.c)

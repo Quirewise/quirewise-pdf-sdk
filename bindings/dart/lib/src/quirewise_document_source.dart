@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
 import 'bindings.dart';
+import 'document_metadata.dart';
 import 'document_source.dart';
 import 'outline.dart';
 
@@ -101,11 +102,17 @@ class QuirewiseDocumentSource implements DocumentSource {
                 ),
                 session: _mapSession(nativeSecurity.session),
               );
+        final metadata = b.supportsMetadata
+            ? _metadataFromNative(b.metadataInfo(doc))
+            : const DocumentMetadata();
         final info = DocumentInfo(
           path: path,
           pageCount: count.value,
+          title: metadata.title.value,
+          author: metadata.author.value,
           security: security,
           repairCount: b.repairCount(doc),
+          metadata: metadata,
         );
         // Transfer ownership only after all opening checks have succeeded.
         _doc = doc;
@@ -682,5 +689,60 @@ EngineErrorCode mapStatus(int status) {
       return EngineErrorCode.internal;
     default:
       return EngineErrorCode.internal;
+  }
+}
+
+/// Raw native metadata states -> typed Dart snapshot.
+///
+/// The integer values are the ABI 2 wire values:
+///   info: 0 absent, 1 present, 2 invalid, 3 unavailable
+///   field: 0 absent, 1 empty, 2 present, 3 invalid, 4 unavailable
+/// Unknown values (for example from a future library) stay `unknown`.
+DocumentMetadata _metadataFromNative(RawMetadataInfo? raw) {
+  if (raw == null) return const DocumentMetadata();
+  return DocumentMetadata(
+    infoState: _mapMetadataInfoState(raw.infoState),
+    title: _metadataField(raw.titleState, raw.title),
+    author: _metadataField(raw.authorState, raw.author),
+    subject: _metadataField(raw.subjectState, raw.subject),
+    keywords: _metadataField(raw.keywordsState, raw.keywords),
+    creator: _metadataField(raw.creatorState, raw.creator),
+    producer: _metadataField(raw.producerState, raw.producer),
+    created: _metadataField(raw.createdState, raw.created),
+    modified: _metadataField(raw.modifiedState, raw.modified),
+  );
+}
+
+MetadataInfoState _mapMetadataInfoState(int state) {
+  switch (state) {
+    case 0:
+      return MetadataInfoState.absent;
+    case 1:
+      return MetadataInfoState.present;
+    case 2:
+      return MetadataInfoState.invalid;
+    case 3:
+      return MetadataInfoState.unavailable;
+    default:
+      return MetadataInfoState.unknown;
+  }
+}
+
+MetadataField _metadataField(int state, String? value) {
+  switch (state) {
+    case 0:
+      return const MetadataField.absent();
+    case 1:
+      return const MetadataField.empty();
+    case 2:
+      return value == null
+          ? const MetadataField.invalid()
+          : MetadataField.present(value);
+    case 3:
+      return const MetadataField.invalid();
+    case 4:
+      return const MetadataField.unavailable();
+    default:
+      return const MetadataField.unknown();
   }
 }

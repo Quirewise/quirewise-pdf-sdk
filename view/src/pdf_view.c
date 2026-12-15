@@ -70,9 +70,11 @@ static QwStatus qw_pdf_view_parse(QwPdfViewDoc *doc, const char *password) {
         doc->lock = password != NULL && password[0] != '\0'
                         ? QW_PDF_VIEW_WRONG_PASSWORD
                         : QW_PDF_VIEW_LOCKED;
+        qw_pdf_view_metadata_load(doc);
         return QW_STATUS_OK;
     }
     doc->lock = QW_PDF_VIEW_UNLOCKED;
+    qw_pdf_view_metadata_load(doc);
     return QW_STATUS_OK;
 }
 
@@ -348,6 +350,7 @@ QwStatus qw_pdf_view_unlock(QwPdfViewDoc *doc, const char *password,
         doc->arena = arena;
         doc->bytes = bytes;
         doc->document = attempt.document;
+        doc->metadata = attempt.metadata;
         doc->repair_count = attempt.repair_count;
         doc->lock = QW_PDF_VIEW_UNLOCKED;
         qw_error_clear(&doc->error);

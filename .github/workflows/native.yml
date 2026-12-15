@@ -35,6 +35,8 @@ jobs:
       - run: python native/tools/build_native.py
       - run: python native/tools/verify_native.py dist/${{ matrix.file }} --fixture build/smoke.pdf
       - run: python native/tools/verify_security.py dist/${{ matrix.file }}
+
+      - run: python native/tools/verify_metadata.py dist/${{ matrix.file }}
       - name: Test Dart with the freshly built library
         working-directory: bindings/dart
         env:
