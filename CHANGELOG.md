@@ -27,9 +27,13 @@
   预取消 `-12` 优先于锁定/预算；失败不分配像素。保持 ABI 2 与旧符号。
 - Dart 区域与用途：`RasterRequest` 增加显示空间 `x/y/width/height`、
   `maxPixels`、`allowTruncated`、`purpose`（`RasterPurpose`）；输出框优先于
-  `scale`；`rasterize(..., operation:)` 映射 `operation_id`。旧库缺统一入口时
-  区域/用途/可截断/取消请求明确 `unsupported`，不把整页充当局部或把 legacy
-  输出冒充指定用途。
+  `scale`；`rasterize(..., operation:)` 映射 `operation_id`。旧库缺统一
+  `qwv_raster_page_ex` 时：区域/用途请求明确 `unsupported`；可截断请求仅
+  U02 报告入口（`qwv_raster_page_report`）支持，发行基线（无报告入口）抛
+  `unsupported`；取消在仅含 U07 取消符号的库回退到
+  `qwv_raster_page_cancellable`（不输出 `truncated`，因此与
+  `allowTruncated=true` 互斥并抛 `unsupported`），无取消符号时取消请求抛
+  `unsupported`。不把整页充当局部，也不把 legacy 输出冒充指定用途。
 - 文档元数据（U05）：`qw_pdf_view_metadata()` 从打开快照读取 `/Info`（标题、
   作者、主题、关键词、创建者、生成程序、创建/修改日期），每字段区分
   缺失/空/存在/损坏/锁定不可用；qwv `qwv_metadata_info`/`qwv_metadata_free`；
