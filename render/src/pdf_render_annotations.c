@@ -30,6 +30,11 @@ void qw_pdf_emit_annotations(QwPdfInterpreter *interpreter,
         double tx;
         double ty;
 
+        if (qw_pdf_view_cancel_poll()) {
+            interpreter->cancelled = 1;
+            interpreter->stop = 1;
+            break;
+        }
         if (!annotation->visible || !annotation->has_appearance ||
             annotation->appearance == NULL) {
             continue;
@@ -119,6 +124,11 @@ void qw_pdf_emit_annotations_for_purpose(QwPdfInterpreter *interpreter,
         double tx;
         double ty;
 
+        if (qw_pdf_view_cancel_poll()) {
+            interpreter->cancelled = 1;
+            interpreter->stop = 1;
+            break;
+        }
         if (!annotation->paint) {
             continue;
         }

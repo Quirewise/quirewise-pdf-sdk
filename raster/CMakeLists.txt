@@ -72,7 +72,9 @@ add_library(quirewise_pdf_raster ${QW_LIBRARY_TYPE}
     src/pdf_raster.c
     src/pdf_raster_diag.c
     src/pdf_raster_entry.c
-    src/pdf_raster_plan.c)
+    src/pdf_raster_plan.c
+    src/pdf_raster_thumbnail.c
+    src/pdf_raster_cancel.c)
 add_library(Quirewise::PdfRaster ALIAS quirewise_pdf_raster)
 set_target_properties(quirewise_pdf_raster PROPERTIES
     EXPORT_NAME PdfRaster
@@ -232,6 +234,39 @@ if(BUILD_TESTING)
             COMMAND quirewise_native_consumer --encrypted
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf/encrypted-rc4.pdf")
     endif()
+
+    add_executable(quirewise_pdf_raster_cancel_test tests/pdf_raster_cancel_test.c)
+    target_compile_features(quirewise_pdf_raster_cancel_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_raster_cancel_test PRIVATE Quirewise::PdfRaster)
+    if(WIN32)
+        target_link_libraries(quirewise_pdf_raster_cancel_test PRIVATE psapi)
+    endif()
+    if(MSVC)
+        target_compile_options(quirewise_pdf_raster_cancel_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_raster_cancel_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_raster_cancel_test
+        COMMAND quirewise_pdf_raster_cancel_test)
+    set_tests_properties(quirewise_pdf_raster_cancel_test PROPERTIES
+        ENVIRONMENT "QW_PDF_RASTER_CANCEL_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cancel;QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_raster_cancel_stress tests/pdf_raster_cancel_stress.c)
+    target_compile_features(quirewise_pdf_raster_cancel_stress PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_raster_cancel_stress PRIVATE Quirewise::PdfRaster)
+    if(WIN32)
+        target_link_libraries(quirewise_pdf_raster_cancel_stress PRIVATE psapi)
+    endif()
+    if(MSVC)
+        target_compile_options(quirewise_pdf_raster_cancel_stress PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_raster_cancel_stress PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_raster_cancel_stress
+        COMMAND quirewise_pdf_raster_cancel_stress --rounds 10)
+    set_tests_properties(quirewise_pdf_raster_cancel_stress PROPERTIES
+        ENVIRONMENT "QW_PDF_RASTER_CANCEL_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cancel"
+        TIMEOUT 300)
     if(TARGET pdfrasterdump)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)

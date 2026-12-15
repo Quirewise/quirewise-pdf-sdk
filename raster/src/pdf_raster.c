@@ -77,6 +77,7 @@ typedef struct RasterCtx {
     int group_blend[8];
     int group_isolated[8];
     size_t group_depth;
+    int cancelled;
 } RasterCtx;
 
 
@@ -457,11 +458,23 @@ static int qw_raster_edge_order(const void *a, const void *b) {
     return (y > other) - (y < other);
 }
 
+/* Cooperative cancellation: polls the token bound to the active operation and
+ * latches the result on the raster context so inner loops unwind quickly. */
+static int qw_raster_cancelled(RasterCtx *ctx) {
+    if (ctx->cancelled) {
+        return 1;
+    }
+    if (qw_pdf_view_cancel_poll()) {
+        ctx->cancelled = 1;
+    }
+    return ctx->cancelled;
+}
+
 /* Glyphs integrate horizontal coverage at subpixel heights. Round only once
  * per pixel so adjacent filled intervals cannot introduce seams. */
 #define QW_GLYPH_SAMPLES 16
 
-static int qw_raster_mask_path(const RasterCtx *ctx, uint8_t *mask,
+static int qw_raster_mask_path(RasterCtx *ctx, uint8_t *mask,
                                int rule, const QwPdfRenderMatrix *m,
                                RasterBounds *glyph) {
     int samples = glyph != NULL ? QW_GLYPH_SAMPLES : 1;
@@ -516,6 +529,7 @@ static int qw_raster_mask_path(const RasterCtx *ctx, uint8_t *mask,
     for (y = bounds.top; y < bounds.bottom; ++y) {
         uint8_t *row = mask + (size_t)y * ctx->width;
         int sub, x;
+        if (qw_raster_cancelled(ctx)) goto done;
         if (coverage != NULL) {
             memset(coverage, 0, (size_t)(bounds.right - bounds.left) * sizeof(*coverage));
         }
@@ -693,6 +707,7 @@ static void qw_raster_text_mask(RasterCtx *ctx, const QwPdfRenderOp *op,
     if (!qw_raster_mask_path(ctx, ctx->glyph_mask, QW_PDF_FILL_RULE_NONZERO,
                              &op->ctm, &bounds)) return;
     for (y = bounds.top; y < bounds.bottom; ++y) {
+        if (qw_raster_cancelled(ctx)) break;
         for (x = bounds.left; x < bounds.right; ++x) {
             size_t at = (size_t)y * ctx->width + x;
             uint8_t coverage = ctx->glyph_mask[at];
@@ -782,6 +797,7 @@ static void qw_raster_text(RasterCtx *ctx, const QwPdfRenderOp *op,
         qw_raster_text_clip_begin(ctx);
     }
     for (g = 0u; g < entry->glyph_count; ++g) {
+        if (qw_raster_cancelled(ctx)) break;
         const QwPdfRenderGlyph *glyph =
             &list->glyphs[entry->glyph_offset + g];
         if (glyph->gid != 0u) {
@@ -875,6 +891,7 @@ static void qw_raster_fill(RasterCtx *ctx, const QwPdfRenderOp *op,
         return;
     }
     for (y = 0; y < ctx->height; ++y) {
+        if (qw_raster_cancelled(ctx)) break;
         for (x = 0; x < ctx->width; ++x) {
             if (mask[(size_t)y * (size_t)ctx->width + (size_t)x] != 0u) {
                 qw_raster_blend(ctx, x, y, ctx->fill,
@@ -1123,6 +1140,7 @@ static void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
                         ? (size_t)-1 : (size_t)(s * (double)sample_width) * 3u;
                 }
                 for (y = top; y < bottom; ++y) {
+                    if (qw_raster_cancelled(ctx)) break;
                     double t = ax * ((double)y + 0.5 - ey) / det;
                     const uint8_t *src;
                     uint8_t *dst;
@@ -1143,6 +1161,7 @@ static void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
             }
         }
         for (y = top; y < bottom; ++y) {
+            if (qw_raster_cancelled(ctx)) break;
             for (x = left; x < right; ++x) {
                 double dx = (double)x + 0.5 - ex;
                 double dy = (double)y + 0.5 - ey;
@@ -1294,6 +1313,7 @@ static void qw_raster_axial(RasterCtx *ctx, const QwPdfRenderOp *op,
         return;
     }
     for (y = 0; y < ctx->height; ++y) {
+        if (qw_raster_cancelled(ctx)) break;
         for (x = 0; x < ctx->width; ++x) {
             double t = ((x + 0.5 - x0) * dx + (y + 0.5 - y0) * dy) / len2;
             double rgb[3];
@@ -1367,6 +1387,7 @@ static void qw_raster_stroke(RasterCtx *ctx, const QwPdfRenderOp *op) {
         if (right > ctx->width) right = ctx->width;
         if (bottom > ctx->height) bottom = ctx->height;
         for (y = top; y < bottom; ++y) {
+            if (qw_raster_cancelled(ctx)) break;
             for (x = left; x < right; ++x) {
                 double px = x + 0.5;
                 double py = y + 0.5;
@@ -1423,6 +1444,7 @@ static void qw_raster_radial(RasterCtx *ctx, const QwPdfRenderOp *op,
     if (right > ctx->width) right = ctx->width;
     if (bottom > ctx->height) bottom = ctx->height;
     for (y = top; y < bottom; ++y) {
+        if (qw_raster_cancelled(ctx)) break;
         for (x = left; x < right; ++x) {
             double px = x + 0.5 - cx0;
             double py = y + 0.5 - cy0;
@@ -1498,6 +1520,7 @@ static void qw_raster_mesh(RasterCtx *ctx, const QwPdfRenderOp *op,
     uint32_t i;
 
     for (i = 0u; i < count; ++i) {
+        if (qw_raster_cancelled(ctx)) break;
         const QwPdfRenderMeshTriangle *triangle =
             &list->mesh_triangles[first + i];
         RasterMeshPoint p[3];
@@ -1541,6 +1564,7 @@ static void qw_raster_mesh(RasterCtx *ctx, const QwPdfRenderOp *op,
         if (right > ctx->width) right = ctx->width;
         if (bottom > ctx->height) bottom = ctx->height;
         for (y = top; y < bottom; ++y) {
+            if (qw_raster_cancelled(ctx)) break;
             for (x = left; x < right; ++x) {
                 double px = x + 0.5;
                 double py = y + 0.5;
@@ -1681,6 +1705,7 @@ static void qw_raster_group_end(RasterCtx *ctx) {
     ctx->blend_mode = ctx->group_blend[ctx->group_depth];
     count = (size_t)ctx->width * (size_t)ctx->height;
     for (i = 0u; i < count; ++i) {
+        if ((i & 0xFFFFu) == 0u && qw_raster_cancelled(ctx)) break;
         uint8_t *src = buffer + i * 4u;
         uint8_t *dst = parent + i * 4u;
         int a = src[3];
@@ -1739,6 +1764,7 @@ static void qw_raster_knockout_end(RasterCtx *ctx, uint8_t *layer) {
     const uint8_t *backdrop = ctx->group_backdrops[ctx->group_depth - 1u];
     uint8_t *target = ctx->group_buffers[ctx->group_depth - 1u];
     for (i = 0u; i < count; ++i) {
+        if ((i & 0xFFFFu) == 0u && qw_raster_cancelled(ctx)) break;
         const uint8_t *src = layer + i * 4u;
         const uint8_t *base = backdrop + i * 4u;
         uint8_t *dst = target + i * 4u;
@@ -1764,6 +1790,10 @@ static QwStatus qw_raster_exec(RasterCtx *ctx, const QwPdfDisplayList *list,
     QwStatus status = QW_STATUS_OK;
     size_t i;
 for (i = begin; i < end; ++i) {
+            if (qw_raster_cancelled(ctx)) {
+                status = QW_STATUS_ERR_CANCELLED;
+                break;
+            }
             const QwPdfRenderOp *op = &list->ops[i];
             ++ctx->applied;
             switch (op->kind) {
@@ -1893,6 +1923,7 @@ for (i = begin; i < end; ++i) {
                     size_t p;
                     for (p = 0u; p < (size_t)ctx->width * (size_t)ctx->height;
                          ++p) {
+                        if ((p & 0xFFFFu) == 0u && qw_raster_cancelled(ctx)) break;
                         mask_ctx.pixels[p * 4u] = 255u;
                         mask_ctx.pixels[p * 4u + 1u] = 255u;
                         mask_ctx.pixels[p * 4u + 2u] = 255u;
@@ -1906,6 +1937,7 @@ for (i = begin; i < end; ++i) {
                         for (m = 0u;
                              m < (size_t)ctx->width * (size_t)ctx->height;
                              ++m) {
+                            if ((m & 0xFFFFu) == 0u && qw_raster_cancelled(ctx)) break;
                             const uint8_t *px = mask_ctx.pixels + m * 4u;
                             if (luminosity) {
                                 mask_bytes[m] =
@@ -1986,9 +2018,8 @@ for (i = begin; i < end; ++i) {
                 break;
             }
         }
-    return status;
+    return ctx->cancelled ? QW_STATUS_ERR_CANCELLED : status;
 }
-
 
 
 QwStatus qw_pdf_raster_page_impl(const QwPdfViewDoc *doc, size_t index,
@@ -2017,6 +2048,9 @@ QwStatus qw_pdf_raster_page_impl(const QwPdfViewDoc *doc, size_t index,
         return QW_STATUS_ERR_INVALID_ARGUMENT;
     }
     memset(out_image, 0, sizeof(*out_image));
+    if (qw_pdf_view_cancel_poll()) {
+        return QW_STATUS_ERR_CANCELLED;
+    }
     if (options == NULL) {
         qw_pdf_raster_options_init(&defaults);
         options = &defaults;
@@ -2096,12 +2130,20 @@ QwStatus qw_pdf_raster_page_impl(const QwPdfViewDoc *doc, size_t index,
         ctx.scale = scale * (info.user_unit > 0.0 ? info.user_unit : 1.0);
         ctx.x0 = page_x0;
         ctx.y1 = page_y1;
+        if (qw_pdf_view_cancel_poll()) {
+            return QW_STATUS_ERR_CANCELLED;
+        }
         ctx.pixels = (uint8_t *)malloc(pixels * 4u);
         if (ctx.pixels == NULL) {
             return QW_STATUS_ERR_OUT_OF_MEMORY;
         }
         for (i = 0u; i < pixels; ++i) {
             uint8_t *pixel = ctx.pixels + i * 4u;
+            if ((i & 0xFFFFu) == 0u && qw_pdf_view_cancel_poll()) {
+                free(ctx.pixels);
+                qw_raster_ctx_release(&ctx);
+                return QW_STATUS_ERR_CANCELLED;
+            }
             pixel[0] = (uint8_t)(background & 0xffu);
             pixel[1] = (uint8_t)((background >> 8) & 0xffu);
             pixel[2] = (uint8_t)((background >> 16) & 0xffu);

@@ -384,6 +384,18 @@ QW_API QwStatus qw_pdf_render_page_for_purpose(
     QwPdfViewDoc *doc, size_t index, QwPdfPurpose purpose,
     QwPdfDisplayList *out_list, QwPdfRenderDiagnostics *out_diagnostics);
 
+/*
+ * Same as qw_pdf_render_page(), but runs under one single-operation id (see
+ * qw_pdf_view_op_open() in pdf_view.h). The interpreter polls the bound cancel
+ * token at every content-stream token, array item, Type-3 glyph and annotation
+ * and returns QW_STATUS_ERR_CANCELLED without exposing a partial display list.
+ * The document handle is unchanged and stays usable after a cancelled call.
+ * QW_PDF_VIEW_OP_NONE behaves exactly like qw_pdf_render_page().
+ */
+QW_API QwStatus qw_pdf_render_page_op(QwPdfViewDoc *doc, size_t index,
+                                      QwPdfViewOpId op,
+                                      QwPdfDisplayList *out_list);
+
 /* Releases a display list. Resets the struct; NULL is accepted. */
 QW_API void qw_pdf_display_list_free(QwPdfDisplayList *list);
 

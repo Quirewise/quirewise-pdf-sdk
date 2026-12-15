@@ -8,6 +8,7 @@ import 'bindings.dart';
 import 'document_metadata.dart';
 import 'document_source.dart';
 import 'outline.dart';
+import 'raster_operation.dart';
 
 // Must match QW_PDF_RASTER_DIAG_* in raster/include/quirewise/pdf_raster/pdf_raster.h.
 const _diagOperations = 1;
@@ -162,19 +163,49 @@ class QuirewiseDocumentSource implements DocumentSource {
   }
 
   @override
-  Future<Raster> rasterize(RasterRequest request) async {
+  Future<Raster> rasterize(
+    RasterRequest request, {
+    RasterOperation? operation,
+  }) async {
     _ensureOpen();
+    final b = _b;
+    if (operation != null) {
+      if (!b.supportsCancel) {
+        throw EngineException(
+          EngineErrorCode.unsupported,
+          '当前动态库不支持可取消渲染（缺少 qwv_operation_* 符号）',
+        );
+      }
+      // Match the native priority: the operation state is checked before any
+      // page work, so a pre-cancelled or unusable operation never touches the
+      // document or the pixel budget.
+      final state = operation.state;
+      if (state == RasterOperationState.cancelled) {
+        throw EngineException(
+          EngineErrorCode.canceled,
+          'raster ${request.page} cancelled',
+          page: request.page,
+        );
+      }
+      if (state != RasterOperationState.queued) {
+        throw EngineException(
+          EngineErrorCode.argument,
+          '操作不可用（state: ${state.name}）；每个操作只能提交一次',
+          page: request.page,
+        );
+      }
+    }
     final geometry = await pageInfo(request.page);
     final region = _resolveRegion(request, geometry);
     final scale = _resolveScale(request, region);
     final maxPixels = _resolveBudget(request);
-    final b = _b;
-    if (b.supportsRasterRegion) {
-      return _rasterizeRegion(b, request, region, scale, maxPixels);
+    final usesEx = b.supportsRasterRegion && b.supportsRasterReport;
+    final wantsPurpose = request.purpose != RasterPurpose.legacy;
+    if (usesEx) {
+      return _rasterizeEx(b, request, region, scale, maxPixels, operation);
     }
-    // Older ABI 2 libraries can still render whole pages. A region request
-    // must fail explicitly: never return a full page that pretends to be a
-    // local crop.
+    // Older ABI 2 libraries: never pass legacy output off as a region,
+    // purpose-aware or cancellable render.
     if (region.isRegion) {
       throw EngineException(
         EngineErrorCode.unsupported,
@@ -182,24 +213,39 @@ class QuirewiseDocumentSource implements DocumentSource {
         '不会把整页当作局部输出',
       );
     }
+    if (wantsPurpose) {
+      throw EngineException(
+        EngineErrorCode.unsupported,
+        '当前 quirewise 动态库不支持用途感知光栅（缺少 qwv_raster_page_ex）',
+      );
+    }
+    if (operation != null) {
+      throw EngineException(
+        EngineErrorCode.unsupported,
+        '当前 quirewise 动态库不支持带诊断的可取消光栅（缺少 qwv_raster_page_ex）',
+      );
+    }
+    if (b.supportsRasterReport) {
+      return _rasterizeReported(b, request, scale, maxPixels);
+    }
     if (request.allowTruncated) {
       throw EngineException(
         EngineErrorCode.unsupported,
         '当前 quirewise 动态库不支持可截断光栅（缺少 qwv_raster_page_ex）',
       );
     }
-    if (b.supportsRasterReport) {
-      return _rasterizeReported(b, request, scale, maxPixels);
-    }
     return _rasterizeLegacy(b, request, scale, maxPixels);
   }
 
-  Raster _rasterizeRegion(
+  /// Unified U02/U03/U04/U07 entry: region, output purpose, pixel budget,
+  /// truncation, diagnostics and optional cancellation in one native call.
+  Raster _rasterizeEx(
     QuirewiseBindings b,
     RasterRequest request,
     _RasterRegion region,
     double scale,
     int maxPixels,
+    RasterOperation? operation,
   ) {
     final req = calloc<QwvRasterRequest>();
     final report = calloc<QwvRasterReport>();
@@ -208,21 +254,29 @@ class QuirewiseDocumentSource implements DocumentSource {
       req.ref.scale = scale;
       req.ref.maxPixels = maxPixels;
       req.ref.allowTruncated = request.allowTruncated ? 1 : 0;
-      // Legacy painting keeps the historical reading behaviour exactly; the
-      // purpose-aware VIEW/PRINT semantics belong to the U03 call path.
-      req.ref.purpose = 0;
+      req.ref.purpose = switch (request.purpose) {
+        RasterPurpose.legacy => 0,
+        RasterPurpose.view => 1,
+        RasterPurpose.print => 2,
+      };
       req.ref.hasRegion = region.isRegion ? 1 : 0;
       req.ref.regionX = region.isRegion ? region.x : 0;
       req.ref.regionY = region.isRegion ? region.y : 0;
       req.ref.regionWidth = region.isRegion ? region.width : 0;
       req.ref.regionHeight = region.isRegion ? region.height : 0;
+      req.ref.operationId = operation?.id ?? 0;
       report.ref.structSize = sizeOf<QwvRasterReport>();
 
       final status = b.rasterPageEx(_doc, request.page, req, report);
       if (status != 0) {
+        final failed = report.ref.pixels;
+        if (failed != nullptr) b.freePixels(failed);
         throw EngineException(
           mapStatus(status),
-          'raster ${request.page} failed (status $status)',
+          operation != null && status == -12
+              ? 'raster ${request.page} cancelled'
+              : 'raster ${request.page} failed (status $status)',
+          page: request.page,
         );
       }
       final ptr = report.ref.pixels;
@@ -266,6 +320,9 @@ class QuirewiseDocumentSource implements DocumentSource {
             opsSkipped: skipped,
             truncated: truncated,
             coverage: coverage,
+            missingAppearances: report.ref.annotationsMissingAppearance,
+            missingWidgets: report.ref.widgetsMissingAppearance,
+            needsAppearances: report.ref.needsAppearances != 0,
           ),
         );
       } finally {
@@ -306,6 +363,7 @@ class QuirewiseDocumentSource implements DocumentSource {
         throw EngineException(
           mapStatus(status),
           'raster ${request.page} failed',
+          page: request.page,
         );
       }
       final ptr = pixels.value;

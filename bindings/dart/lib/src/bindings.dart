@@ -129,6 +129,35 @@ final class QuirewiseBindings {
           ? lib.lookupFunction<_MetadataFreeNative, _MetadataFreeDart>(
               'qwv_metadata_free',
             )
+          : null,
+      _cancelCapabilities = lib.providesSymbol('qwv_cancel_capabilities')
+          ? lib.lookupFunction<Uint32 Function(), int Function()>(
+              'qwv_cancel_capabilities',
+            )
+          : null,
+      _opOpen = lib.providesSymbol('qwv_operation_open')
+          ? lib.lookupFunction<_OpOpenNative, _OpOpenDart>('qwv_operation_open')
+          : null,
+      _opCancel = lib.providesSymbol('qwv_operation_cancel')
+          ? lib.lookupFunction<_OpCancelNative, _OpCancelDart>(
+              'qwv_operation_cancel',
+            )
+          : null,
+      _opState = lib.providesSymbol('qwv_operation_state')
+          ? lib.lookupFunction<_OpStateNative, _OpStateDart>(
+              'qwv_operation_state',
+            )
+          : null,
+      _opRelease = lib.providesSymbol('qwv_operation_release')
+          ? lib.lookupFunction<_OpReleaseNative, _OpReleaseDart>(
+              'qwv_operation_release',
+            )
+          : null,
+      _rasterCancellable = lib.providesSymbol('qwv_raster_page_cancellable')
+          ? lib.lookupFunction<
+              _RasterCancellableNative,
+              _RasterCancellableDart
+            >('qwv_raster_page_cancellable')
           : null;
 
   final int Function() abiVersion;
@@ -155,6 +184,12 @@ final class QuirewiseBindings {
   final void Function(Pointer<QwvTextRun>, int) _pageTextFree;
   final _MetadataInfoDart? _metadataInfo;
   final _MetadataFreeDart? _metadataFree;
+  final int Function()? _cancelCapabilities;
+  final _OpOpenDart? _opOpen;
+  final _OpCancelDart? _opCancel;
+  final _OpStateDart? _opState;
+  final _OpReleaseDart? _opRelease;
+  final _RasterCancellableDart? _rasterCancellable;
 
   static QuirewiseBindings? _cached;
 
@@ -207,6 +242,79 @@ final class QuirewiseBindings {
   bool get supportsDocumentBytes => _documentBytes != null;
 
   bool get supportsSecurityInfo => _securityInfo != null;
+
+  /// 动态库是否提供单次操作取消（U07 增量 ABI 2 符号）。
+  bool get supportsCancel =>
+      _cancelCapabilities != null &&
+      _opOpen != null &&
+      _opCancel != null &&
+      _opState != null &&
+      _opRelease != null &&
+      _rasterCancellable != null;
+
+  /// 取消能力位：1 执行中、2 开始前、4 重复取消幂等、8 状态查询；旧库为 null。
+  int? get cancelCapabilities => _cancelCapabilities?.call();
+
+  /// 分配一个进程内唯一的单次操作标识；失败返回 0。
+  int operationOpen() {
+    final fn = _opOpen;
+    if (fn == null) return 0;
+    final out = calloc<Uint64>();
+    try {
+      final status = fn(out);
+      if (status != 0) return 0;
+      return out.value;
+    } finally {
+      calloc.free(out);
+    }
+  }
+
+  /// 0 已接受、1 已请求、2 已完成（太晚）、3 未知操作、-1 参数错误。
+  int operationCancel(int operationId) => _opCancel?.call(operationId) ?? -1;
+
+  /// 返回 (state, status)；未知操作返回 null。
+  ({int state, int status})? operationState(int operationId) {
+    final fn = _opState;
+    if (fn == null) return null;
+    final state = calloc<Int32>();
+    final status = calloc<Int32>();
+    try {
+      if (fn(operationId, state, status) != 0) return null;
+      return (state: state.value, status: status.value);
+    } finally {
+      calloc.free(state);
+      calloc.free(status);
+    }
+  }
+
+  /// 0 已释放、1 未知、2 执行中不可释放。
+  int operationRelease(int operationId) => _opRelease?.call(operationId) ?? -1;
+
+  int rasterPageCancellable(
+    Pointer<Void> doc,
+    int page,
+    double scale,
+    int maxPixels,
+    int allowTruncated,
+    int operationId,
+    Pointer<Pointer<Uint8>> pixels,
+    Pointer<Int32> width,
+    Pointer<Int32> height,
+    Pointer<UintPtr> bytes,
+    Pointer<UintPtr> skipped,
+  ) => _rasterCancellable!(
+    doc,
+    page,
+    scale,
+    maxPixels,
+    allowTruncated,
+    operationId,
+    pixels,
+    width,
+    height,
+    bytes,
+    skipped,
+  );
 
   int? documentBytes(Pointer<Void> doc) => _documentBytes?.call(doc);
 
@@ -486,6 +594,9 @@ final class QwvRasterRequest extends Struct {
 
   @Double()
   external double regionHeight;
+
+  @Uint64()
+  external int operationId;
 }
 
 /// 与 QwvRasterReport 逐字段对应（struct_size 至少为布局大小）。
@@ -733,6 +844,47 @@ typedef _MetadataInfoDart =
 
 typedef _MetadataFreeNative = Void Function(Pointer<QwvMetadataInfo>);
 typedef _MetadataFreeDart = void Function(Pointer<QwvMetadataInfo>);
+
+typedef _OpOpenNative = Int32 Function(Pointer<Uint64>);
+typedef _OpOpenDart = int Function(Pointer<Uint64>);
+
+typedef _OpCancelNative = Int32 Function(Uint64);
+typedef _OpCancelDart = int Function(int);
+
+typedef _OpStateNative = Int32 Function(Uint64, Pointer<Int32>, Pointer<Int32>);
+typedef _OpStateDart = int Function(int, Pointer<Int32>, Pointer<Int32>);
+
+typedef _OpReleaseNative = Int32 Function(Uint64);
+typedef _OpReleaseDart = int Function(int);
+
+typedef _RasterCancellableNative =
+    Int32 Function(
+      Pointer<Void>,
+      UintPtr,
+      Double,
+      UintPtr,
+      Int32,
+      Uint64,
+      Pointer<Pointer<Uint8>>,
+      Pointer<Int32>,
+      Pointer<Int32>,
+      Pointer<UintPtr>,
+      Pointer<UintPtr>,
+    );
+typedef _RasterCancellableDart =
+    int Function(
+      Pointer<Void>,
+      int,
+      double,
+      int,
+      int,
+      int,
+      Pointer<Pointer<Uint8>>,
+      Pointer<Int32>,
+      Pointer<Int32>,
+      Pointer<UintPtr>,
+      Pointer<UintPtr>,
+    );
 
 /// native 库缺失时抛出；组合根据此回退到 Mock。
 class QuirewiseLibraryMissing implements Exception {

@@ -47,7 +47,8 @@ add_library(quirewise_pdf_view ${QW_LIBRARY_TYPE}
     src/pdf_view_security.c
     src/pdf_view_annotations.c
     src/pdf_view_oc.c
-    src/pdf_view_metadata.c)
+    src/pdf_view_metadata.c
+    src/pdf_view_cancel.c)
 add_library(Quirewise::PdfView ALIAS quirewise_pdf_view)
 set_target_properties(quirewise_pdf_view PROPERTIES
     EXPORT_NAME PdfView

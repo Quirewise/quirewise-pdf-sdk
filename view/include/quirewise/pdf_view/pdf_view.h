@@ -866,6 +866,115 @@ QW_API void qw_pdf_view_release(QwPdfViewDoc *doc);
 /* Releases the handle. NULL is accepted. */
 QW_API void qw_pdf_view_close(QwPdfViewDoc *doc);
 
+/*
+ * Cooperative cancellation and single-operation lifecycle (U07).
+ *
+ * Long renders can be cancelled from another thread. The application creates
+ * an operation id before submitting work, optionally cancels it while it is
+ * queued (before the native call starts), and requests cancellation while the
+ * native call is running. The call returns QW_STATUS_ERR_CANCELLED once a
+ * request is observed; an operation that already finished is never cancelled
+ * retroactively.
+ *
+ * Ownership and concurrency:
+ *   - An operation id is allocated by qw_pdf_view_op_open() and released with
+ *     qw_pdf_view_op_release(). Ids are process-unique and never reused.
+ *   - qw_pdf_view_op_cancel() may be called from any thread and is idempotent.
+ *   - A document handle must stay alive until every call using it has
+ *     returned. Cancelling never closes or invalidates the handle: after a
+ *     cancelled call, the handle remains usable for further calls until
+ *     qw_pdf_view_close()/release(). Do not close the handle while a call is
+ *     still executing; wait for the call to return first.
+ *   - An operation is single-use. After COMPLETED, CANCELLED or FAILED it must
+ *     not be submitted again; open a new operation. The result of a running
+ *     call is authoritatively its return status: a cancel accepted while
+ *     RUNNING may still lose the race and return QW_STATUS_OK (COMPLETED).
+ *   - At most 64 operations are tracked at once; when the table is full, the
+ *     oldest finished entry is recycled. Release operations to keep their
+ *     state and status queryable.
+ */
+typedef uint64_t QwPdfViewOpId;
+
+#define QW_PDF_VIEW_OP_NONE ((QwPdfViewOpId)0u)
+
+typedef struct QwPdfViewCancel QwPdfViewCancel;
+
+/* Lifecycle state of one operation. */
+typedef enum QwPdfViewOpState {
+    QW_PDF_VIEW_OP_STATE_UNKNOWN = 0,
+    QW_PDF_VIEW_OP_STATE_QUEUED = 1,    /* opened, native call not started */
+    QW_PDF_VIEW_OP_STATE_RUNNING = 2,   /* native call executing */
+    QW_PDF_VIEW_OP_STATE_COMPLETED = 3, /* native call returned OK */
+    QW_PDF_VIEW_OP_STATE_CANCELLED = 4, /* cancel observed; call returned -12 */
+    QW_PDF_VIEW_OP_STATE_FAILED = 5     /* native call returned another error */
+} QwPdfViewOpState;
+
+/* Return values for qw_pdf_view_op_cancel(). */
+#define QW_PDF_VIEW_CANCEL_ACCEPTED 0
+#define QW_PDF_VIEW_CANCEL_ALREADY_REQUESTED 1
+#define QW_PDF_VIEW_CANCEL_TOO_LATE 2
+#define QW_PDF_VIEW_CANCEL_UNKNOWN_OP 3
+
+/* Return values for qw_pdf_view_op_release(). */
+#define QW_PDF_VIEW_RELEASE_DONE 0
+#define QW_PDF_VIEW_RELEASE_UNKNOWN 1
+#define QW_PDF_VIEW_RELEASE_BUSY 2
+
+/* Registers a queued operation and writes its id to *out_op. Returns
+ * QW_STATUS_OK, QW_STATUS_ERR_INVALID_ARGUMENT for a NULL out pointer, or
+ * QW_STATUS_ERR_RESOURCE_LIMIT when the table is full and every entry is
+ * active, or QW_STATUS_ERR_OUT_OF_MEMORY. */
+QW_API QwStatus qw_pdf_view_op_open(QwPdfViewOpId *out_op);
+
+/* Requests cancellation of a queued or running operation. Returns one of the
+ * QW_PDF_VIEW_CANCEL_* values, or -1 (ERR_INVALID_ARGUMENT) for op == NONE.
+ * A queued operation becomes CANCELLED immediately; a running operation sets
+ * its request flag and stays RUNNING until the call returns. */
+QW_API int qw_pdf_view_op_cancel(QwPdfViewOpId op);
+
+/* Reads the state and the last QwStatus of an operation. Returns 0 on success
+ * (unknown ids return 1) and -1 for a NULL state pointer. *out_status is
+ * optional and is 0 until the operation finishes. */
+QW_API int qw_pdf_view_op_state(QwPdfViewOpId op, int *out_state,
+                                int *out_status);
+
+/* Releases a finished (or never started) operation. Returns
+ * QW_PDF_VIEW_RELEASE_DONE, QW_PDF_VIEW_RELEASE_UNKNOWN, or
+ * QW_PDF_VIEW_RELEASE_BUSY while the operation is RUNNING. */
+QW_API int qw_pdf_view_op_release(QwPdfViewOpId op);
+
+/*
+ * Binds an operation to the calling thread and marks it RUNNING. Used by the
+ * cancellable render/raster entry points and by embedder wrappers that run
+ * their own polling code. On QW_STATUS_OK the token is bound; pass the
+ * returned previous token to qw_pdf_view_op_leave(). A pre-cancelled operation
+ * returns QW_STATUS_ERR_CANCELLED without binding. Unknown, running, finished
+ * or released ids return QW_STATUS_ERR_INVALID_ARGUMENT. The caller must call
+ * qw_pdf_view_op_leave() exactly once for every successful enter.
+ */
+QW_API QwStatus qw_pdf_view_op_enter(QwPdfViewOpId op,
+                                     QwPdfViewCancel **out_previous);
+
+/* Restores the previous token binding and records the final state from the
+ * call's status (OK -> COMPLETED, ERR_CANCELLED -> CANCELLED, other -> FAILED).
+ * `previous` is the value written by qw_pdf_view_op_enter(). */
+QW_API void qw_pdf_view_op_leave(QwPdfViewOpId op, QwPdfViewCancel *previous,
+                                 QwStatus call_status);
+
+/*
+ * Low-level token API for embedders with their own cancellation source.
+ * qw_pdf_view_cancel_poll() returns 1 when a cancellation has been requested
+ * for the token bound to the current thread's cancellable call; render and
+ * raster internals poll it at defined checkpoints.
+ */
+QW_API QwPdfViewCancel *qw_pdf_view_cancel_create(void);
+QW_API void qw_pdf_view_cancel_request(QwPdfViewCancel *cancel);
+QW_API int qw_pdf_view_cancel_requested(const QwPdfViewCancel *cancel);
+QW_API void qw_pdf_view_cancel_destroy(QwPdfViewCancel *cancel);
+QW_API int qw_pdf_view_cancel_poll(void);
+QW_API QwPdfViewCancel *qw_pdf_view_cancel_enter(QwPdfViewCancel *cancel);
+QW_API void qw_pdf_view_cancel_leave(QwPdfViewCancel *previous);
+
 /* Last error recorded on the handle; never NULL while the handle is open. */
 QW_API const QwError *qw_pdf_view_last_error(const QwPdfViewDoc *doc);
 

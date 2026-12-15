@@ -134,6 +134,21 @@ QW_API QwStatus qw_pdf_raster_page_for_purpose(
     const QwPdfRasterOptions *options, QwPdfRasterImage *out_image,
     QwPdfRasterDiagnostics *out_diagnostics);
 
+/*
+ * Same as qw_pdf_raster_page(), but runs under one single-operation id (see
+ * qw_pdf_view_op_open() in pdf_view.h). The render interpreter and the raster
+ * executor poll the bound cancel token; on cancellation they return
+ * QW_STATUS_ERR_CANCELLED, release every pixel and display-list buffer and
+ * leave *out_image zeroed. A pre-cancelled operation returns before any page
+ * work or pixel allocation. The document handle is unchanged and remains
+ * usable. QW_PDF_VIEW_OP_NONE behaves exactly like qw_pdf_raster_page().
+ */
+QW_API QwStatus qw_pdf_raster_page_op(const struct QwPdfViewDoc *doc,
+                                      size_t index,
+                                      const QwPdfRasterOptions *options,
+                                      QwPdfViewOpId op,
+                                      QwPdfRasterImage *out_image);
+
 QW_API void qw_pdf_raster_image_free(QwPdfRasterImage *image);
 
 QW_API uint32_t qw_pdf_raster_abi_version(void);

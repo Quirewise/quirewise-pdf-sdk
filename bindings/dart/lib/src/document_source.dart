@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'document_metadata.dart';
 import 'outline.dart';
+import 'raster_operation.dart';
 
 /// 引擎错误码。与 `QwvStatus` 一一对应，**顺序不可变**：
 /// Dart 侧按整数映射，重排会静默错位。
@@ -210,7 +211,15 @@ enum RasterGap {
 
   /// 像素预算裁掉了图像底部的行，剩余位图是部分结果。
   truncated,
+
+  /// 请求的用途应绘制某些注释/表单控件，但缺少可用的 `/AP /N` 外观：
+  /// 位图省略了这些内容（`missingAppearances`/`missingWidgets` > 0）。
+  missingAppearance,
 }
+
+/// 输出用途。`legacy` 保持历史绘制行为；`view`/`print` 走用途感知入口
+/// （注释 `/F`、`/AS` 与可选内容 `/Usage` 按用途评估）。
+enum RasterPurpose { legacy, view, print }
 
 /// 一次位图渲染的诊断。`opsSkipped == 0` 本身不能证明内容完整。
 class RasterDiagnostics {
@@ -218,15 +227,33 @@ class RasterDiagnostics {
     required this.opsSkipped,
     required this.truncated,
     required this.coverage,
+    this.missingAppearances = 0,
+    this.missingWidgets = 0,
+    this.needsAppearances = false,
   });
 
   final int opsSkipped;
   final bool truncated;
   final RasterCoverage coverage;
 
+  /// 应绘制但缺少可用外观的注释数（含表单控件）。
+  final int missingAppearances;
+
+  /// 上述缺失中属于 Widget 表单控件的数量。
+  final int missingWidgets;
+
+  /// 文档声明 `/NeedAppearances`；为 true 且没有确认缺失时完整性至多 unknown。
+  final bool needsAppearances;
+
   /// 仅当原生声明完整计数且没有已知缺失时才是 [RasterCompleteness.complete]。
+  /// 跳过、截断或缺失外观任一出现即 [RasterCompleteness.incomplete]；
+  /// 仅 `needsAppearances` 时不得判 complete，至少 unknown。
   RasterCompleteness get completeness {
     if (opsSkipped > 0 || truncated) return RasterCompleteness.incomplete;
+    if (missingAppearances > 0 || missingWidgets > 0) {
+      return RasterCompleteness.incomplete;
+    }
+    if (needsAppearances) return RasterCompleteness.unknown;
     if (coverage.coversRasterAccounting) return RasterCompleteness.complete;
     return RasterCompleteness.unknown;
   }
@@ -234,6 +261,8 @@ class RasterDiagnostics {
   Set<RasterGap> get gaps => {
     if (opsSkipped > 0) RasterGap.skippedOperations,
     if (truncated) RasterGap.truncated,
+    if (missingAppearances > 0 || missingWidgets > 0)
+      RasterGap.missingAppearance,
   };
 }
 
@@ -261,6 +290,7 @@ class RasterRequest {
     this.height = 0,
     this.maxPixels,
     this.allowTruncated = false,
+    this.purpose = RasterPurpose.legacy,
   });
 
   final int page;
@@ -291,6 +321,11 @@ class RasterRequest {
   /// 旧动态库没有可截断入口；区域请求或 `allowTruncated=true` 会抛
   /// [EngineErrorCode.unsupported]，不会静默返回整页。
   final bool allowTruncated;
+
+  /// 输出用途；默认 `legacy` 保持历史阅读行为。`view`/`print` 需要同时
+  /// 提供统一 `qwv_raster_page_ex` 与 80B 报告的动态库，旧库会抛
+  /// [EngineErrorCode.unsupported]，不会用 legacy 输出冒充指定用途。
+  final RasterPurpose purpose;
 
   /// 区域请求：宽高同时为正。
   bool get hasRegion => width > 0 && height > 0;
@@ -355,7 +390,11 @@ abstract class DocumentSource {
 
   Future<PageInfo> pageInfo(int page);
 
-  Future<Raster> rasterize(RasterRequest request);
+  /// 渲染一页。传入 [operation] 时使用可协作取消的原生入口（U07）；任务
+  /// 被取消时抛 `EngineException(EngineErrorCode.canceled)`，不返回部分位图。
+  /// 旧动态库不支持可取消入口时抛 `EngineErrorCode.unsupported`，不会静默
+  /// 退化为不可取消的渲染。不传 [operation] 时行为与旧调用完全一致。
+  Future<Raster> rasterize(RasterRequest request, {RasterOperation? operation});
 
   /// 书签目录（深度优先，压平）。空文档或没有目录时返回空列表。
   Future<List<OutlineEntry>> outline();

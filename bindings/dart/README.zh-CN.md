@@ -105,3 +105,35 @@ dart test
 
 阶段覆盖、错误映射表和兼容性约定见
 [RASTER_DIAGNOSTICS.md](RASTER_DIAGNOSTICS.md)。
+## 取消
+
+长时间渲染可在同一 isolate 或另一 isolate 中协作取消。操作标识单次使用：
+`RasterOperation.begin()` 取得标识，传给 `rasterize(..., operation: op)`，
+按标识取消，最后 `release()`。排队阶段取消会让调用在页面工作与像素分配前
+返回 `EngineErrorCode.canceled`；执行中取消由原生解释器/光栅循环在下一个
+检查点观察。调用返回后再取消报告 `RasterCancelResult.tooLate`，不会丢弃
+已完成的结果。取消后文档句柄仍可继续使用，但调用尚未返回时不得 `close()`。
+
+```dart
+final op = RasterOperation.begin();
+try {
+  final future = source.rasterize(
+    RasterRequest(page: 0, scale: 2, outWidth: 1200, outHeight: 1600),
+    operation: op,
+  );
+  // 另一 isolate：Isolate.run(() => cancelRasterOperation(op.id));
+  final raster = await future;
+} on EngineException catch (e) {
+  if (e.code == EngineErrorCode.canceled) {
+    // 不返回部分位图；句柄仍可用。
+  }
+} finally {
+  op.release();
+}
+```
+
+`RasterOperation.cancelById`、`rasterOperationState`、
+`releaseRasterOperation` 只依赖整数操作标识，可在任意 isolate 调用。动态库
+缺少 `qwv_operation_*` 符号时 `RasterOperation.begin()` 抛
+`EngineErrorCode.unsupported`，不会静默退化为不可取消渲染；不传 `operation`
+的旧 `rasterize(request)` 行为不变。

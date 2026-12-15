@@ -424,6 +424,14 @@ typedef struct QwvRasterReport {
  * `purpose`: 0 = legacy (historical painting, identical to qwv_raster_page),
  * 1 = VIEW, 2 = PRINT (mapped to the U03 purpose-aware C entry). Values 1/2
  * are never rendered through the legacy path.
+ *
+ * `operation_id`: 0 = no cancellation; otherwise the id from
+ * qwv_operation_open(). The call is wrapped in qw_pdf_view_op_enter()/leave()
+ * so a pre-cancelled request returns -12 before page work or budget checks,
+ * and an in-flight request observes cancellation at the render/raster
+ * checkpoints. A cancelled/invalid operation never returns pixels.
+ *
+ * x64 sizeof = 80 (U04 72-byte layout plus the appended 8-byte operation_id).
  */
 #define QWV_RASTER_REQUEST_LEGACY 0
 #define QWV_RASTER_REQUEST_VIEW 1
@@ -440,10 +448,114 @@ typedef struct QwvRasterRequest {
     double region_y;
     double region_width;
     double region_height;
+    unsigned long long operation_id; /* 0 = no cancellation */
 } QwvRasterRequest;
 
 QWV_API unsigned int qwv_raster_diagnostic_coverage(void) {
     return (unsigned int)qw_pdf_raster_diagnostic_coverage();
+}
+
+/* 长任务取消与单次操作生命周期（增量接口，ABI 2 既有符号不变）            */
+/*
+ * 一次长时间渲染先由 qwv_operation_open() 取得进程内唯一操作标识，再传给
+ * qwv_raster_page_cancellable() 或 qwv_raster_page_ex() 的 operation_id。
+ * 取消可在调用开始前（排队阶段）或执行中由任意线程/isolate 通过
+ * qwv_operation_cancel() 触发：
+ *   - 开始前：操作为 QUEUED，取消后调用立即返回 ERR_CANCELLED(-12)，
+ *     不执行页面工作、不分配像素；
+ *   - 执行中：返回 0（已接受），原生循环在下个检查点观察到后返回 -12；
+ *   - 完成后：返回 2（TOO_LATE），已完成结果不会被追溯取消；
+ *   - 重复取消：返回 1（已请求），幂等；未知/已释放 id 返回 3。
+ * 状态/错误码与 view 的 qw_pdf_view_op_* 及 U02 的 QwStatus 映射一致。
+ * 取消后文档句柄保持可用；调用返回前不得关闭句柄。操作单次使用，完成后
+ * 需 qwv_operation_release()；最多跟踪 64 个操作（满时回收最旧已完成项）。
+ * 旧库缺这些符号时必须探测并报告不支持，不能用旧入口假装可取消。
+ */
+#define QWV_CANCEL_CAP_IN_PROGRESS 1u
+#define QWV_CANCEL_CAP_PRE_START 2u
+#define QWV_CANCEL_CAP_IDEMPOTENT 4u
+#define QWV_CANCEL_CAP_STATE_QUERY 8u
+
+QWV_API unsigned int qwv_cancel_capabilities(void) {
+    return QWV_CANCEL_CAP_IN_PROGRESS | QWV_CANCEL_CAP_PRE_START |
+           QWV_CANCEL_CAP_IDEMPOTENT | QWV_CANCEL_CAP_STATE_QUERY;
+}
+
+QWV_API int qwv_operation_open(unsigned long long *out_operation_id) {
+    QwPdfViewOpId op = QW_PDF_VIEW_OP_NONE;
+    QwStatus status;
+    if (out_operation_id == NULL) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    *out_operation_id = 0u;
+    status = qw_pdf_view_op_open(&op);
+    if (status == QW_STATUS_OK) {
+        *out_operation_id = (unsigned long long)op;
+    }
+    return (int)status;
+}
+
+QWV_API int qwv_operation_cancel(unsigned long long operation_id) {
+    return qw_pdf_view_op_cancel((QwPdfViewOpId)operation_id);
+}
+
+QWV_API int qwv_operation_state(unsigned long long operation_id,
+                                int *out_state, int *out_status) {
+    return qw_pdf_view_op_state((QwPdfViewOpId)operation_id, out_state,
+                                out_status);
+}
+
+QWV_API int qwv_operation_release(unsigned long long operation_id) {
+    return qw_pdf_view_op_release((QwPdfViewOpId)operation_id);
+}
+
+/*
+ * 与 qwv_raster_page() 相同的渲染，但支持单次操作取消与显式允许截断：
+ *   allow_truncated=0 且超 max_pixels -> ERR_RESOURCE_LIMIT(-11)，不分配像素；
+ *   allow_truncated=1 -> 返回顶部且 truncated 未在 ABI 2 输出中，调用端需
+ *   用 U02 的 report/ex 读取 truncated（本入口只为组合取消与预算语义）。
+ * operation_id=0 表示无取消语义（等价旧入口 + allow_truncated）。
+ */
+QWV_API int qwv_raster_page_cancellable(
+    void *doc, size_t index, double scale, size_t max_pixels,
+    int allow_truncated, unsigned long long operation_id,
+    unsigned char **out_pixels, int *out_width, int *out_height,
+    size_t *out_bytes, size_t *out_skipped) {
+    QwPdfRasterOptions options;
+    QwPdfRasterImage image;
+    QwStatus status;
+
+    if (doc == NULL || out_pixels == NULL || out_width == NULL ||
+        out_height == NULL || scale <= 0.0 ||
+        (allow_truncated != 0 && allow_truncated != 1)) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    *out_pixels = NULL;
+    *out_width = 0;
+    *out_height = 0;
+    if (out_bytes != NULL) *out_bytes = 0;
+    if (out_skipped != NULL) *out_skipped = 0;
+
+    status = qw_pdf_raster_options_init(&options);
+    if (status != QW_STATUS_OK) return (int)status;
+    options.scale = scale;
+    options.max_pixels = max_pixels;
+    options.background = 0xFFFFFFFFu;
+    options.allow_truncated = allow_truncated ? 1 : 0;
+
+    memset(&image, 0, sizeof(image));
+    status = qw_pdf_raster_page_op((const QwPdfViewDoc *)doc, index, &options,
+                                   (QwPdfViewOpId)operation_id, &image);
+    if (status != QW_STATUS_OK) {
+        qw_pdf_raster_image_free(&image);
+        return (int)status;
+    }
+    *out_pixels = image.pixels;
+    *out_width = image.width;
+    *out_height = image.height;
+    if (out_bytes != NULL) *out_bytes = image.bytes;
+    if (out_skipped != NULL) *out_skipped = image.ops_skipped;
+    return (int)QW_STATUS_OK;
 }
 
 /*
@@ -564,10 +676,13 @@ static int qwv_display_rect_to_viewport(const QwPdfViewPageInfo *info,
 }
 
 /*
- * Unified region + budget + purpose renderer. purpose 0 keeps the historical
- * painting; 1/2 use the U03 purpose-aware entry and fill the appended U03
- * fields. All outputs are returned in one call; the report owns the pixels
- * and is released with qwv_raster_report_free().
+ * Unified region + budget + purpose + cancellation renderer. purpose 0 keeps
+ * the historical painting; 1/2 use the U03 purpose-aware entry and fill the
+ * appended U03 fields. operation_id 0 keeps the historical synchronous call;
+ * a non-zero id binds the U07 cancellation token before page/security/budget
+ * work, so a pre-cancelled operation returns -12 first. All outputs are
+ * returned in one call; the report owns the pixels and is released with
+ * qwv_raster_report_free().
  */
 QWV_API int qwv_raster_page_ex(void *doc, size_t index,
                                const QwvRasterRequest *request,
@@ -576,6 +691,8 @@ QWV_API int qwv_raster_page_ex(void *doc, size_t index,
     QwPdfRasterOptions options;
     QwPdfRasterImage image;
     QwPdfRasterDiagnostics diagnostics;
+    QwPdfViewCancel *previous = NULL;
+    QwPdfViewOpId op = QW_PDF_VIEW_OP_NONE;
     QwStatus status;
 
     if (doc == NULL || request == NULL || out_report == NULL) {
@@ -600,8 +717,20 @@ QWV_API int qwv_raster_page_ex(void *doc, size_t index,
          request->region_width != 0.0 || request->region_height != 0.0)) {
         return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
     }
+    if (request->operation_id != 0u) {
+        op = (QwPdfViewOpId)request->operation_id;
+        status = qw_pdf_view_op_enter(op, &previous);
+        if (status != QW_STATUS_OK) {
+            return (int)status;
+        }
+    }
     status = qw_pdf_raster_options_init(&options);
-    if (status != QW_STATUS_OK) return (int)status;
+    if (status != QW_STATUS_OK) {
+        if (request->operation_id != 0u) {
+            qw_pdf_view_op_leave(op, previous, status);
+        }
+        return (int)status;
+    }
     options.scale = request->scale;
     options.max_pixels = request->max_pixels;
     options.background = 0xFFFFFFFFu;
@@ -610,11 +739,20 @@ QWV_API int qwv_raster_page_ex(void *doc, size_t index,
     if (request->has_region) {
         memset(&info, 0, sizeof(info));
         status = qw_pdf_view_page_info((const QwPdfViewDoc *)doc, index, &info);
-        if (status != QW_STATUS_OK) return (int)status;
+        if (status != QW_STATUS_OK) {
+            if (request->operation_id != 0u) {
+                qw_pdf_view_op_leave(op, previous, status);
+            }
+            return (int)status;
+        }
         if (!qwv_display_rect_to_viewport(&info, request->region_x,
                                           request->region_y,
                                           request->region_width,
                                           request->region_height, &options)) {
+            if (request->operation_id != 0u) {
+                qw_pdf_view_op_leave(op, previous,
+                                     QW_STATUS_ERR_INVALID_ARGUMENT);
+            }
             return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
         }
     }
@@ -631,6 +769,9 @@ QWV_API int qwv_raster_page_ex(void *doc, size_t index,
         status = qw_pdf_raster_page_for_purpose((const QwPdfViewDoc *)doc,
                                                 index, purpose, &options,
                                                 &image, &diagnostics);
+    }
+    if (request->operation_id != 0u) {
+        qw_pdf_view_op_leave(op, previous, status);
     }
     if (status != QW_STATUS_OK) {
         qw_pdf_raster_image_free(&image);

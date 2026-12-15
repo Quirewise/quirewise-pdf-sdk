@@ -112,3 +112,41 @@ results are reported as `unknown`, and `allowTruncated: true` raises
 
 See [RASTER_DIAGNOSTICS.md](RASTER_DIAGNOSTICS.md) for stage coverage, the
 error mapping table, and the compatibility contract.
+## Cancellation
+
+Long renders can be cancelled cooperatively from the same or another isolate.
+An operation is single-use: create it with `RasterOperation.begin()`, pass it
+to `rasterize(..., operation: op)`, cancel by id, then release it. The cancel
+request is accepted while the operation is queued (the call returns
+`EngineErrorCode.canceled` before page work or pixel allocation) or while it is
+running (the native interpreter/rasteriser observes it at the next checkpoint).
+Cancelling after the call returned is reported as `RasterCancelResult.tooLate`;
+a completed result is never discarded. The document handle stays usable after
+a cancelled call, but must not be closed while a call is still executing.
+
+```dart
+final op = RasterOperation.begin();
+try {
+  final future = source.rasterize(
+    RasterRequest(page: 0, scale: 2, outWidth: 1200, outHeight: 1600),
+    operation: op,
+  );
+  // From another isolate (or a UI callback that can reach one):
+  //   Isolate.run(() => cancelRasterOperation(op.id));
+  final raster = await future;
+} on EngineException catch (e) {
+  if (e.code == EngineErrorCode.canceled) {
+    // No partial pixels were returned; the handle is still open.
+  }
+} finally {
+  op.release();
+}
+```
+
+`RasterOperation.cancelById`, `rasterOperationState` and
+`releaseRasterOperation` only need the integer operation id, so they can be
+called from any isolate. When the loaded native library predates the
+`qwv_operation_*` symbols, `RasterOperation.begin()` throws
+`EngineErrorCode.unsupported`; it never silently falls back to a
+non-cancellable render. Plain `rasterize(request)` without an operation keeps
+the legacy behaviour.

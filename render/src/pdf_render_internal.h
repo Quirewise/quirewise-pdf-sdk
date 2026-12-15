@@ -44,6 +44,7 @@ typedef struct QwPdfInterpreter {
     size_t op_count;
     size_t op_capacity;
     int stop;
+    int cancelled;
     /* text state */
     char pending_name[64];
     int has_pending_name;
