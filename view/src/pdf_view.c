@@ -778,9 +778,7 @@ static void qw_pdf_view_images_free_items(QwPdfViewImage *items,
         return;
     }
     for (i = 0u; i < count; ++i) {
-        free((void *)items[i].name);
-        free((void *)items[i].media_type);
-        free((void *)items[i].data);
+        qw_pdf_view_image_free(&items[i]);
     }
     free(items);
 }
@@ -2451,10 +2449,7 @@ static int qw_pdf_view_image_from_stream(QwPdfDocument *document,
         if (pixels == 0u ||
             (size_t)out->color_components > SIZE_MAX / pixels ||
             pixels * (size_t)out->color_components > payload_size) {
-            free((void *)out->name);
-            free((void *)out->media_type);
-            free(copy);
-            memset(out, 0, sizeof(*out));
+            qw_pdf_view_image_free(out);
             return 0;
         }
     }
@@ -2488,10 +2483,7 @@ static int qw_pdf_view_image_from_stream(QwPdfDocument *document,
             purpose, &out->visible);
     }
     if (out->name == NULL || out->media_type == NULL) {
-        free((void *)out->name);
-        free((void *)out->media_type);
-        free(copy);
-        memset(out, 0, sizeof(*out));
+        qw_pdf_view_image_free(out);
         return -1;
     }
     return 1;
@@ -2555,6 +2547,7 @@ static QwStatus qw_pdf_view_page_images_purpose(QwPdfViewDoc *doc, size_t index,
                                                   stream, purpose, legacy_oc,
                                                   &image);
         if (extracted < 0) {
+            qw_pdf_view_image_free(&image);
             qw_pdf_view_images_free_items(items, count);
             return QW_STATUS_ERR_DECODE;
         }
@@ -3709,6 +3702,7 @@ static QwStatus qw_pdf_view_image_in_scope_purpose(
                                                       purpose, legacy_oc,
                                                       out_image);
             if (extracted < 0) {
+                qw_pdf_view_image_free(out_image);
                 return QW_STATUS_ERR_DECODE;
             }
             return extracted == 0 ? QW_STATUS_ERR_UNSUPPORTED : QW_STATUS_OK;

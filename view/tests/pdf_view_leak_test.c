@@ -98,8 +98,31 @@ static void report(const char *phase, int round, long handles, long private_kb) 
     }
 }
 
+static int temp_exists(const char *path) {
+    if (path == NULL) {
+        return 0;
+    }
+#if defined(_WIN32)
+    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+#else
+    return access(path, F_OK) == 0;
+#endif
+}
+
+static void remove_temp(const char *path) {
+    if (path == NULL) {
+        return;
+    }
+#if defined(_WIN32)
+    DeleteFileA(path);
+#else
+    unlink(path);
+#endif
+}
+
 /* Copies `name` from the fixture directory into a private temporary file and
- * returns the malloc-owned path, or NULL. */
+ * returns the malloc-owned path, or NULL. The caller owns both the heap string
+ * and the file it names; release_temp() releases both. */
 static char *temp_copy(const char *name) {
     char source[1024];
     char path[1024];
@@ -152,6 +175,7 @@ static char *temp_copy(const char *name) {
         size_t length = strlen(path);
         char *owned = (char *)malloc(length + 1u);
         if (owned == NULL) {
+            remove_temp(path);
             return NULL;
         }
         memcpy(owned, path, length + 1u);
@@ -159,15 +183,17 @@ static char *temp_copy(const char *name) {
     }
 }
 
-static void remove_temp(const char *path) {
-    if (path == NULL) {
+/* Drops the malloc-owned path and the temporary file it names, then checks
+ * that the file is really gone so a leaked open handle cannot hide behind a
+ * successful process exit. */
+static void release_temp(char **path) {
+    if (path == NULL || *path == NULL) {
         return;
     }
-#if defined(_WIN32)
-    DeleteFileA(path);
-#else
-    unlink(path);
-#endif
+    remove_temp(*path);
+    check(!temp_exists(*path), "temporary copy is removed");
+    free(*path);
+    *path = NULL;
 }
 
 /* One successful open/close cycle, plus the failure paths that must also
@@ -244,9 +270,9 @@ int main(void) {
     check(encrypted != NULL, "temporary copy of encrypted-rc4.pdf");
     check(other != NULL, "temporary copy of rotated.pdf");
     if (plain == NULL || encrypted == NULL || other == NULL) {
-        remove_temp(plain);
-        remove_temp(encrypted);
-        remove_temp(other);
+        release_temp(&plain);
+        release_temp(&encrypted);
+        release_temp(&other);
         return 1;
     }
 
@@ -331,9 +357,9 @@ int main(void) {
               "distinct documents do not leak handles");
     }
 
-    remove_temp(plain);
-    remove_temp(encrypted);
-    remove_temp(other);
+    release_temp(&plain);
+    release_temp(&encrypted);
+    release_temp(&other);
 
     if (failures != 0) {
         fprintf(stderr, "pdf_view_leak_test: %d failure(s)\n", failures);
