@@ -7,13 +7,13 @@
 
 #include "quirewise/pdf_view/pdf_view.h"
 
-#include "quirewise/pdf/internal/pdf_internal.h"
-
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+
+#include "pdf_view_internal.h"
 
 
 #define QW_PDF_VIEW_ARENA_BLOCK (64u * 1024u)
@@ -35,21 +35,6 @@ struct QwPdfViewFontProgramCache {
     int is_cff;
     uint32_t units_per_em;
     struct QwPdfViewFontProgramCache *next;
-};
-
-struct QwPdfViewDoc {
-    QwArena *arena;
-    uint8_t *bytes;
-    size_t size;
-    QwPdfDocument *document;
-    QwPdfViewLockState lock;
-    QwError error;
-    QwLimits limits;
-    int repair_level;
-    size_t repair_count;
-    struct QwPdfViewFontProgramCache *font_programs;
-    atomic_int refcount;
-    atomic_size_t allocated; /* bytes outstanding in caller-owned snapshots */
 };
 
 static QwStatus qw_pdf_view_parse(QwPdfViewDoc *doc, const char *password) {
@@ -318,61 +303,6 @@ QwPdfViewLockState qw_pdf_view_lock_state(const QwPdfViewDoc *doc) {
         return QW_PDF_VIEW_LOCKED;
     }
     return doc->lock;
-}
-
-QwStatus qw_pdf_view_security_info(const QwPdfViewDoc *doc,
-                                   QwPdfViewSecurityInfo *out_info) {
-    if (out_info == NULL) {
-        return QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    memset(out_info, 0, sizeof(*out_info));
-    out_info->struct_size = sizeof(*out_info);
-    /* Conservative defaults: never zero-initialize the unlock state, because
-     * QW_PDF_VIEW_UNLOCKED is also zero. */
-    out_info->encryption = QW_PDF_VIEW_ENCRYPTION_UNKNOWN;
-    out_info->lock_state = QW_PDF_VIEW_LOCKED;
-    out_info->print_permission = QW_PDF_VIEW_PRINT_PERMISSION_UNKNOWN;
-    out_info->session = QW_PDF_VIEW_SESSION_UNKNOWN;
-    if (doc == NULL || doc->document == NULL) {
-        return QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-
-    out_info->encryption = qw_pdf_is_encrypted(doc->document)
-                               ? QW_PDF_VIEW_ENCRYPTION_ENCRYPTED
-                               : QW_PDF_VIEW_ENCRYPTION_NONE;
-    out_info->lock_state = doc->lock;
-    switch (qw_pdf_crypt_session(doc->document)) {
-        case QW_PDF_CRYPT_SESSION_USER:
-            out_info->session = QW_PDF_VIEW_SESSION_USER;
-            break;
-        case QW_PDF_CRYPT_SESSION_OWNER:
-            out_info->session = QW_PDF_VIEW_SESSION_OWNER;
-            break;
-        case QW_PDF_CRYPT_SESSION_NONE:
-        default:
-            out_info->session = QW_PDF_VIEW_SESSION_NONE;
-            break;
-    }
-    switch (qw_pdf_crypt_print_permission(doc->document)) {
-        case QW_PDF_PRINT_PERMISSION_ALLOWED:
-            out_info->print_permission =
-                QW_PDF_VIEW_PRINT_PERMISSION_ALLOWED;
-            break;
-        case QW_PDF_PRINT_PERMISSION_REDUCED_QUALITY:
-            out_info->print_permission =
-                QW_PDF_VIEW_PRINT_PERMISSION_REDUCED_QUALITY;
-            break;
-        case QW_PDF_PRINT_PERMISSION_DENIED:
-            out_info->print_permission =
-                QW_PDF_VIEW_PRINT_PERMISSION_DENIED;
-            break;
-        case QW_PDF_PRINT_PERMISSION_UNKNOWN:
-        default:
-            out_info->print_permission =
-                QW_PDF_VIEW_PRINT_PERMISSION_UNKNOWN;
-            break;
-    }
-    return QW_STATUS_OK;
 }
 
 QwStatus qw_pdf_view_unlock(QwPdfViewDoc *doc, const char *password,

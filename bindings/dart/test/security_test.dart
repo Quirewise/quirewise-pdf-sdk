@@ -17,22 +17,39 @@ void main() {
   final library = QuirewiseBindings.tryLoad();
 
   test(
-    'older ABI 2 libraries keep encryption and permission facts unknown',
+    'security facts are optional on older ABI 2 libraries',
     () async {
       final source = QuirewiseDocumentSource();
       addTearDown(source.close);
+      final hasSecurity = library?.supportsSecurityInfo ?? false;
 
+      // The lock state always comes from qwv_lock_state; the encryption fact,
+      // print permission and session exist only when qwv_security_info does.
       final info = await source.open(fixture('print-scaling-none.pdf'));
-      expect(info.security.encryption, DocumentEncryption.unknown);
-      expect(info.encrypted, isNull);
       expect(info.security.lockState, DocumentLockState.unlocked);
-      expect(info.security.printPermission, DocumentPrintPermission.unknown);
-      expect(info.security.session, DocumentSession.unknown);
+      expect(
+        info.security.encryption,
+        hasSecurity ? DocumentEncryption.none : DocumentEncryption.unknown,
+      );
+      expect(info.encrypted, hasSecurity ? isFalse : isNull);
+      expect(
+        info.security.printPermission,
+        hasSecurity
+            ? DocumentPrintPermission.allowed
+            : DocumentPrintPermission.unknown,
+      );
+      expect(
+        info.security.session,
+        hasSecurity ? DocumentSession.none : DocumentSession.unknown,
+      );
       expect(info.pageCount, 1);
 
       final locked = await source.open(fixture('permissions-print-denied.pdf'));
-      expect(locked.security.encryption, DocumentEncryption.unknown);
-      expect(locked.encrypted, isNull);
+      expect(
+        locked.security.encryption,
+        hasSecurity ? DocumentEncryption.encrypted : DocumentEncryption.unknown,
+      );
+      expect(locked.encrypted, hasSecurity ? isTrue : isNull);
       expect(locked.security.lockState, DocumentLockState.locked);
       expect(locked.security.printPermission, DocumentPrintPermission.unknown);
 
@@ -40,19 +57,25 @@ void main() {
         fixture('permissions-print-allowed.pdf'),
         password: 'user',
       );
-      expect(unlocked.security.encryption, DocumentEncryption.unknown);
-      expect(unlocked.encrypted, isNull);
+      expect(
+        unlocked.security.encryption,
+        hasSecurity ? DocumentEncryption.encrypted : DocumentEncryption.unknown,
+      );
+      expect(unlocked.encrypted, hasSecurity ? isTrue : isNull);
       expect(unlocked.security.lockState, DocumentLockState.unlocked);
       expect(
         unlocked.security.printPermission,
-        DocumentPrintPermission.unknown,
+        hasSecurity
+            ? DocumentPrintPermission.allowed
+            : DocumentPrintPermission.unknown,
       );
-      expect(unlocked.security.session, DocumentSession.unknown);
+      expect(
+        unlocked.security.session,
+        hasSecurity ? DocumentSession.user : DocumentSession.unknown,
+      );
       expect((await source.pageInfo(0)).width, 200);
     },
-    skip: library == null
-        ? '需要 ABI 2 的 quirewise 动态库'
-        : (library.supportsSecurityInfo ? '当前动态库已提供 qwv_security_info' : false),
+    skip: library == null ? '需要 ABI 2 的 quirewise 动态库' : false,
   );
 
   if (library == null || !library.supportsSecurityInfo) return;
