@@ -71,3 +71,15 @@ dart pub get
 dart analyze
 dart test
 ```
+
+## Raster diagnostics
+
+`Raster` carries `opsSkipped`, `truncated`, and `RasterDiagnostics`
+(`completeness`, `gaps`, `coverage`). `RasterRequest.maxPixels` sets an explicit
+pixel budget and `RasterRequest.allowTruncated` opts into a clipped image. Older
+libraries without `qwv_raster_page_report` still render normal pages; clean
+results are reported as `unknown`, and `allowTruncated: true` raises
+`EngineException(EngineErrorCode.unsupported)`.
+
+See [RASTER_DIAGNOSTICS.md](RASTER_DIAGNOSTICS.md) for stage coverage, the
+error mapping table, and the compatibility contract.

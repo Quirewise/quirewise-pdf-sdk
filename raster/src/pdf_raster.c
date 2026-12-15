@@ -742,14 +742,14 @@ static void qw_raster_text(RasterCtx *ctx, const QwPdfRenderOp *op,
     uint32_t color;
     size_t g;
 
-    if (op->data.text.text_index >= list->text_count) {
-        return;
-    }
+    if (op->data.text.text_index >= list->text_count) { ++ctx->skipped; return; }
     entry = &list->texts[op->data.text.text_index];
-    if (entry->font_index >= list->font_count || entry->glyph_count == 0u ||
+    if (entry->font_index >= list->font_count ||
         (size_t)entry->glyph_offset + entry->glyph_count > list->glyph_count) {
+        ++ctx->skipped;
         return;
     }
+    if (entry->glyph_count == 0u) return;
     font = &list->fonts[entry->font_index];
     if (font->is_cff) {
         size_t i;
@@ -968,14 +968,10 @@ static void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
     int x;
     int y;
 
-    if (index >= list->image_count) {
-        return;
-    }
+    if (index >= list->image_count) { ++ctx->skipped; return; }
     entry = &list->images[index];
     if (entry->data == NULL || entry->media_type == NULL ||
-        entry->width == 0u || entry->height == 0u) {
-        return;
-    }
+        entry->width == 0u || entry->height == 0u) { ++ctx->skipped; return; }
     samples = entry->data;
     sample_width = entry->width;
     sample_height = entry->height;
@@ -1008,8 +1004,7 @@ static void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
         } else if (jp2_image.kind == QW_PAGE_IMAGE_GRAY8) {
             components = 1u;
         } else {
-            qwjp2_free(&jp2_image);
-            return;
+            qwjp2_free(&jp2_image); ++ctx->skipped; return;
         }
         samples = jp2_image.data;
         sample_width = jp2_image.width;
@@ -1027,11 +1022,10 @@ static void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
         if (entry->bits_per_component != 8 ||
             (components != 1u && components != 3u && components != 4u) ||
             entry->size < sample_width * sample_height * components) {
+            ++ctx->skipped;
             return;
         }
-    } else {
-        return;
-    }
+    } else { ++ctx->skipped; return; }
     width = op->data.image.width;
     height = op->data.image.height;
     if (width == 0.0 || height == 0.0) {
@@ -1914,6 +1908,7 @@ for (i = begin; i < end; ++i) {
                         mask_ctx.pixels[p * 4u + 2u] = 255u;
                     }
                     qw_raster_exec(&mask_ctx, list, i + 1u, mask_end);
+                    ctx->skipped += mask_ctx.skipped;
                     mask_bytes = (uint8_t *)malloc(
                         (size_t)ctx->width * (size_t)ctx->height);
                     if (mask_bytes != NULL) {

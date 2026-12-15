@@ -127,6 +127,104 @@ class DocumentInfo {
   final int? repairCount;
 }
 
+/// 本次位图结果能依赖的原生诊断范围。
+class RasterCoverage {
+  const RasterCoverage({
+    required this.operations,
+    required this.imageDecode,
+    required this.truncation,
+    required this.completeAccounting,
+  });
+
+  /// `Raster.opsSkipped` 统计未应用的显示列表操作。
+  final bool operations;
+
+  /// 编码图像解码失败计入 `Raster.opsSkipped`。
+  final bool imageDecode;
+
+  /// `Raster.truncated` 能报告像素预算截断。
+  final bool truncation;
+
+  /// 原生构建声明：显示列表中被它整体拒绝应用的操作都已计入
+  /// `Raster.opsSkipped`。不包含逐字形轮廓提取失败、空字形（空格/.notdef）、
+  /// 内存分配失败或 render 层在生成显示列表前的省略。
+  final bool completeAccounting;
+
+  bool get coversRasterAccounting =>
+      operations && imageDecode && truncation && completeAccounting;
+
+  /// 没有可依赖的诊断事实。
+  static const none = RasterCoverage(
+    operations: false,
+    imageDecode: false,
+    truncation: false,
+    completeAccounting: false,
+  );
+
+  /// ABI 2 的 `qwv_raster_page`：只有跳过计数，没有截断或完整计数声明。
+  static const legacy = RasterCoverage(
+    operations: true,
+    imageDecode: true,
+    truncation: false,
+    completeAccounting: false,
+  );
+
+  @override
+  String toString() =>
+      'RasterCoverage(operations: $operations, imageDecode: $imageDecode, '
+      'truncation: $truncation, completeAccounting: $completeAccounting)';
+}
+
+/// 位图完整性的可知程度。
+enum RasterCompleteness {
+  /// 已声明的诊断范围内没有跳过或截断，且原生确认计数完整。
+  ///
+  /// 这不等于“PDF 的全部特性均受支持”：render 层省略、逐字形轮廓失败、
+  /// 缺失外观（由用途诊断负责）等本计数未覆盖的内容不在此结论内。
+  complete,
+
+  /// 已明确知道有操作未应用或像素被预算截断。
+  incomplete,
+
+  /// 动态库或请求路径提供的诊断不足，不能判断是否完整。
+  unknown,
+}
+
+/// 已知的缺失原因（当前原生接口只能区分到这一粒度）。
+enum RasterGap {
+  /// 一个或多个显示列表操作未应用：未知操作类型、编码图像解码失败，
+  /// 或文本/字体表索引越界（含软遮罩组内）。
+  skippedOperations,
+
+  /// 像素预算裁掉了图像底部的行，剩余位图是部分结果。
+  truncated,
+}
+
+/// 一次位图渲染的诊断。`opsSkipped == 0` 本身不能证明内容完整。
+class RasterDiagnostics {
+  const RasterDiagnostics({
+    required this.opsSkipped,
+    required this.truncated,
+    required this.coverage,
+  });
+
+  final int opsSkipped;
+  final bool truncated;
+  final RasterCoverage coverage;
+
+  /// 仅当原生声明完整计数且没有已知缺失时才是 [RasterCompleteness.complete]。
+  RasterCompleteness get completeness {
+    if (opsSkipped > 0 || truncated) return RasterCompleteness.incomplete;
+    if (coverage.coversRasterAccounting) return RasterCompleteness.complete;
+    return RasterCompleteness.unknown;
+  }
+
+  Set<RasterGap> get gaps => {
+    if (opsSkipped > 0) RasterGap.skippedOperations,
+    if (truncated) RasterGap.truncated,
+  };
+}
+
 /// 位图请求：只出 RGBA8（小端），区域与缩放都由调用方决定。
 class RasterRequest {
   const RasterRequest({
@@ -138,6 +236,8 @@ class RasterRequest {
     this.y = 0,
     this.width = 0,
     this.height = 0,
+    this.maxPixels,
+    this.allowTruncated = false,
   });
 
   final int page;
@@ -154,6 +254,19 @@ class RasterRequest {
   final int outWidth;
   final int outHeight;
 
+  /// 可选的像素预算上限（设备像素）。null 时使用 SDK 的默认预算。
+  ///
+  /// 超出且 [allowTruncated] 为 false 时抛
+  /// `EngineException(EngineErrorCode.limit)`；为 true 时返回底部被裁掉的
+  /// 部分位图。
+  final int? maxPixels;
+
+  /// 是否允许像素预算截断。默认 false，保持旧调用者的严格行为。
+  ///
+  /// 旧动态库没有可截断入口，设置 true 会抛
+  /// `EngineException(EngineErrorCode.unsupported)`，不会静默返回整页。
+  final bool allowTruncated;
+
   bool get isFullPage => width <= 0 || height <= 0;
 
   int get byteLength => outWidth * outHeight * 4;
@@ -165,19 +278,41 @@ class Raster {
     required this.width,
     required this.height,
     required this.rgba,
-    this.opsSkipped = 0,
-  }) : assert(rgba.length == width * height * 4, 'RGBA 长度必须等于 w*h*4');
+    int opsSkipped = 0,
+    bool truncated = false,
+    this.diagnostics,
+  }) : assert(rgba.length == width * height * 4, 'RGBA 长度必须等于 w*h*4'),
+       _opsSkipped = diagnostics?.opsSkipped ?? opsSkipped,
+       _truncated = diagnostics?.truncated ?? truncated;
 
   final int width;
   final int height;
   final Uint8List rgba;
+  final int _opsSkipped;
+  final bool _truncated;
 
   /// 渲染器报告跳过的显示列表操作数。
   ///
   /// 包括未知操作类型与图像解码失败等。0 只表示本次诊断没有报告跳过，
   /// **不能**据此证明页面全部内容均受支持；需要完整性结论时读取
-  /// `diagnostics`。
-  final int opsSkipped;
+  /// [diagnostics]。
+  int get opsSkipped => _opsSkipped;
+
+  /// 像素预算是否裁掉了图像底部的行。
+  bool get truncated => _truncated;
+
+  /// 原生诊断；手工构造但未提供诊断时为 null，此时完整性视为未知。
+  final RasterDiagnostics? diagnostics;
+
+  /// 完整性结论，不会把 `opsSkipped == 0` 单独当作完整。
+  RasterCompleteness get completeness {
+    final native = diagnostics;
+    if (native != null) return native.completeness;
+    if (_opsSkipped > 0 || _truncated) return RasterCompleteness.incomplete;
+    return RasterCompleteness.unknown;
+  }
+
+  bool get isComplete => completeness == RasterCompleteness.complete;
 
   int get byteLength => rgba.length;
 }

@@ -7,6 +7,12 @@ import 'bindings.dart';
 import 'document_source.dart';
 import 'outline.dart';
 
+// Must match QW_PDF_RASTER_DIAG_* in raster/include/quirewise/pdf_raster/pdf_raster.h.
+const _diagOperations = 1;
+const _diagImageDecode = 2;
+const _diagTruncation = 4;
+const _diagCompleteAccounting = 8;
+
 /// `DocumentSource` 的真实实现：经 `qwv_*` 薄封装调用 Quirewise。
 ///
 /// 句柄非线程安全：一个实例只在一个 isolate 内使用。
@@ -156,20 +162,45 @@ class QuirewiseDocumentSource implements DocumentSource {
     if (regionWidth <= 0) {
       throw EngineException(EngineErrorCode.argument, '取景宽度必须为正');
     }
+    final maxPixels =
+        request.maxPixels ??
+        // max_pixels 是上限而不是期望值：引擎对设备尺寸向上取整，
+        // 恰好等于 outWidth*outHeight 时可能多出一行而触发 RESOURCE_LIMIT。
+        (request.outWidth * request.outHeight * 2).clamp(1 << 20, 1 << 26);
+    if (maxPixels <= 0) {
+      throw EngineException(EngineErrorCode.argument, '像素预算必须为正');
+    }
+    final scale = request.outWidth / regionWidth;
+    final b = _b;
+    if (b.supportsRasterReport) {
+      return _rasterizeReported(b, request, scale, maxPixels);
+    }
+    if (request.allowTruncated) {
+      throw EngineException(
+        EngineErrorCode.unsupported,
+        '当前 quirewise 动态库不支持可截断光栅（缺少 qwv_raster_page_report）',
+      );
+    }
+    return _rasterizeLegacy(b, request, scale, maxPixels);
+  }
 
+  Raster _rasterizeLegacy(
+    QuirewiseBindings b,
+    RasterRequest request,
+    double scale,
+    int maxPixels,
+  ) {
     final pixels = calloc<Pointer<Uint8>>();
     final outWidth = calloc<Int32>();
     final outHeight = calloc<Int32>();
     final outBytes = calloc<UintPtr>();
     final outSkipped = calloc<UintPtr>();
     try {
-      final status = _b.rasterPage(
+      final status = b.rasterPage(
         _doc,
         request.page,
-        request.outWidth / regionWidth,
-        // max_pixels 是上限而不是期望值：引擎对设备尺寸向上取整，
-        // 恰好等于 outWidth*outHeight 时可能多出一行而触发 RESOURCE_LIMIT。
-        (request.outWidth * request.outHeight * 2).clamp(1 << 20, 1 << 26),
+        scale,
+        maxPixels,
         pixels,
         outWidth,
         outHeight,
@@ -178,7 +209,7 @@ class QuirewiseDocumentSource implements DocumentSource {
       );
       if (status != 0) {
         final failed = pixels.value;
-        if (failed != nullptr) _b.freePixels(failed);
+        if (failed != nullptr) b.freePixels(failed);
         throw EngineException(
           mapStatus(status),
           'raster ${request.page} failed',
@@ -189,21 +220,26 @@ class QuirewiseDocumentSource implements DocumentSource {
       final h = outHeight.value;
       final bytes = outBytes.value;
       if (ptr == nullptr || bytes != w * h * 4) {
-        if (ptr != nullptr) _b.freePixels(ptr);
+        if (ptr != nullptr) b.freePixels(ptr);
         throw EngineException(
           EngineErrorCode.internal,
           'raster 返回了不完整的像素缓冲 ($w×$h, $bytes bytes)',
         );
       }
+      final skipped = outSkipped.value;
       try {
         return Raster(
           width: w,
           height: h,
           rgba: Uint8List.fromList(ptr.asTypedList(bytes)),
-          opsSkipped: outSkipped.value,
+          diagnostics: RasterDiagnostics(
+            opsSkipped: skipped,
+            truncated: false,
+            coverage: RasterCoverage.legacy,
+          ),
         );
       } finally {
-        _b.freePixels(ptr);
+        b.freePixels(ptr);
       }
     } finally {
       calloc.free(pixels);
@@ -211,6 +247,68 @@ class QuirewiseDocumentSource implements DocumentSource {
       calloc.free(outHeight);
       calloc.free(outBytes);
       calloc.free(outSkipped);
+    }
+  }
+
+  Raster _rasterizeReported(
+    QuirewiseBindings b,
+    RasterRequest request,
+    double scale,
+    int maxPixels,
+  ) {
+    final report = calloc<QwvRasterReport>();
+    try {
+      report.ref.structSize = sizeOf<QwvRasterReport>();
+      final status = b.rasterPageReport(
+        _doc,
+        request.page,
+        scale,
+        maxPixels,
+        request.allowTruncated,
+        report,
+      );
+      if (status != 0) {
+        throw EngineException(
+          mapStatus(status),
+          'raster ${request.page} failed (status $status)',
+        );
+      }
+      final ptr = report.ref.pixels;
+      final w = report.ref.width;
+      final h = report.ref.height;
+      final bytes = report.ref.bytes;
+      if (ptr == nullptr || bytes != w * h * 4) {
+        throw EngineException(
+          EngineErrorCode.internal,
+          'raster 返回了不完整的像素缓冲 ($w×$h, $bytes bytes)',
+        );
+      }
+      final skipped = report.ref.opsSkipped;
+      final truncated = report.ref.truncated != 0;
+      var coverageBits = report.ref.coverage;
+      if (coverageBits == 0) {
+        coverageBits = b.rasterDiagnosticCoverage ?? 0;
+      }
+      final coverage = RasterCoverage(
+        operations: (coverageBits & _diagOperations) != 0,
+        imageDecode: (coverageBits & _diagImageDecode) != 0,
+        truncation: (coverageBits & _diagTruncation) != 0,
+        completeAccounting: (coverageBits & _diagCompleteAccounting) != 0,
+      );
+      return Raster(
+        width: w,
+        height: h,
+        rgba: Uint8List.fromList(ptr.asTypedList(bytes)),
+        diagnostics: RasterDiagnostics(
+          opsSkipped: skipped,
+          truncated: truncated,
+          coverage: coverage,
+        ),
+      );
+    } finally {
+      // The report owns the native pixel buffer until we copy it above.
+      b.rasterReportFree(report);
+      calloc.free(report);
     }
   }
 

@@ -60,6 +60,26 @@ final class QuirewiseBindings {
       _raster = lib.lookupFunction<_RasterNative, _RasterDart>(
         'qwv_raster_page',
       ),
+      _rasterReport =
+          lib.providesSymbol('qwv_raster_page_report') &&
+              lib.providesSymbol('qwv_raster_report_free')
+          ? lib.lookupFunction<_RasterReportNative, _RasterReportDart>(
+              'qwv_raster_page_report',
+            )
+          : null,
+      _rasterReportFree =
+          lib.providesSymbol('qwv_raster_page_report') &&
+              lib.providesSymbol('qwv_raster_report_free')
+          ? lib.lookupFunction<
+              Void Function(Pointer<QwvRasterReport>),
+              void Function(Pointer<QwvRasterReport>)
+            >('qwv_raster_report_free')
+          : null,
+      _rasterCoverage = lib.providesSymbol('qwv_raster_diagnostic_coverage')
+          ? lib.lookupFunction<Uint32 Function(), int Function()>(
+              'qwv_raster_diagnostic_coverage',
+            )
+          : null,
       _freePixels = lib
           .lookupFunction<
             Void Function(Pointer<Uint8>),
@@ -98,6 +118,9 @@ final class QuirewiseBindings {
   final _PageCountDart _pageCount;
   final _PageInfoDart _pageInfo;
   final _RasterDart _raster;
+  final _RasterReportDart? _rasterReport;
+  final void Function(Pointer<QwvRasterReport>)? _rasterReportFree;
+  final int Function()? _rasterCoverage;
   final void Function(Pointer<Uint8>) _freePixels;
   final void Function(Pointer<Void>) _close;
   final _OutlineDart _outline;
@@ -220,6 +243,32 @@ final class QuirewiseBindings {
     skipped,
   );
 
+  /// Additive diagnostics entry point. Older ABI 2 libraries lack it.
+  bool get supportsRasterReport =>
+      _rasterReport != null && _rasterReportFree != null;
+
+  /// Bitmask of diagnostics this library can report, or null when unavailable.
+  int? get rasterDiagnosticCoverage => _rasterCoverage?.call();
+
+  int rasterPageReport(
+    Pointer<Void> doc,
+    int page,
+    double scale,
+    int maxPixels,
+    bool allowTruncated,
+    Pointer<QwvRasterReport> report,
+  ) => _rasterReport!(
+    doc,
+    page,
+    scale,
+    maxPixels,
+    allowTruncated ? 1 : 0,
+    report,
+  );
+
+  void rasterReportFree(Pointer<QwvRasterReport> report) =>
+      _rasterReportFree!(report);
+
   void freePixels(Pointer<Uint8> pixels) => _freePixels(pixels);
 
   void close(Pointer<Void> doc) => _close(doc);
@@ -316,6 +365,35 @@ final class QwvSecurityInfo extends Struct {
   external int session;
 }
 
+/// 与 `QwvRasterReport` 逐字段对应（`struct_size` 至少为布局大小）。
+final class QwvRasterReport extends Struct {
+  @Size()
+  external int structSize;
+
+  external Pointer<Uint8> pixels;
+
+  @Int32()
+  external int width;
+
+  @Int32()
+  external int height;
+
+  @Size()
+  external int bytes;
+
+  @Size()
+  external int opsApplied;
+
+  @Size()
+  external int opsSkipped;
+
+  @Int32()
+  external int truncated;
+
+  @Uint32()
+  external int coverage;
+}
+
 typedef _OpenNative =
     Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Pointer<Void>>);
 typedef _OpenDart =
@@ -377,6 +455,25 @@ typedef _RasterDart =
       Pointer<Int32>,
       Pointer<UintPtr>,
       Pointer<UintPtr>,
+    );
+
+typedef _RasterReportNative =
+    Int32 Function(
+      Pointer<Void>,
+      UintPtr,
+      Double,
+      UintPtr,
+      Int32,
+      Pointer<QwvRasterReport>,
+    );
+typedef _RasterReportDart =
+    int Function(
+      Pointer<Void>,
+      int,
+      double,
+      int,
+      int,
+      Pointer<QwvRasterReport>,
     );
 
 typedef _OutlineNative =

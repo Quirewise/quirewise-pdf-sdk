@@ -180,6 +180,90 @@ QWV_API void qwv_free_pixels(void *pixels) {
     free(pixels);
 }
 
+/* ------------------------------------------------------------------ */
+/* 渲染完整性诊断（增量接口，不改变 ABI 2 的现有符号与调用约定）          */
+/*
+ * 使用加性符号而不是改变 qwv_abi_version：旧调用者仍看到 ABI 2，新调用者
+ * 通过 providesSymbol 探测本组符号。能力不足时继续调用 qwv_raster_page。
+ *
+ * coverage 的位与 QW_PDF_RASTER_DIAG_* 一致：
+ *   bit 0 operations        ops_skipped 统计未应用的显示列表操作
+ *   bit 1 image_decode      编码图像解码失败计入 ops_skipped
+ *   bit 2 truncation        truncated 为 1 表示像素预算裁掉了行
+ *   bit 3 complete_accounting 本构建对上述阶段的缺失计数完整（不含分配失败）
+ */
+typedef struct QwvRasterReport {
+    size_t struct_size;      /* >= sizeof(QwvRasterReport); future fields append */
+    unsigned char *pixels;   /* malloc-owned，用 qwv_raster_report_free 释放 */
+    int width;
+    int height;
+    size_t bytes;
+    size_t ops_applied;
+    size_t ops_skipped;
+    int truncated;           /* 1 表示像素预算裁掉了行 */
+    uint32_t coverage;       /* QW_PDF_RASTER_DIAG_* 位掩码 */
+} QwvRasterReport;
+
+QWV_API unsigned int qwv_raster_diagnostic_coverage(void) {
+    return (unsigned int)qw_pdf_raster_diagnostic_coverage();
+}
+
+/*
+ * 与 qwv_raster_page 相同的渲染，但额外支持 allow_truncated，并返回
+ * truncated / ops_applied / coverage。旧函数仍固定不允许截断。
+ * 成功时 out_report->pixels 由调用方用 qwv_raster_report_free 释放；
+ * 失败时 *out_report 已清零，不分配像素。struct_size 必须不小于当前
+ * 结构体大小；更大的调用方结构体可传入，本版本只写已知字段。
+ */
+QWV_API int qwv_raster_page_report(void *doc, size_t index, double scale,
+                                   size_t max_pixels, int allow_truncated,
+                                   QwvRasterReport *out_report) {
+    size_t struct_size;
+
+    if (doc == NULL || out_report == NULL ||
+        out_report->struct_size < sizeof(*out_report) || scale <= 0.0) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    struct_size = out_report->struct_size;
+    memset(out_report, 0, sizeof(*out_report));
+    out_report->struct_size = struct_size;
+
+    QwPdfRasterOptions options;
+    QwStatus status = qw_pdf_raster_options_init(&options);
+    if (status != QW_STATUS_OK) return (int)status;
+    options.scale = scale;
+    options.max_pixels = max_pixels;
+    options.background = 0xFFFFFFFFu;
+    options.allow_truncated = allow_truncated ? 1 : 0;
+
+    QwPdfRasterImage image;
+    memset(&image, 0, sizeof(image));
+    status = qw_pdf_raster_page((const QwPdfViewDoc *)doc, index, &options,
+                                &image);
+    if (status != QW_STATUS_OK) {
+        qw_pdf_raster_image_free(&image);
+        return (int)status;
+    }
+
+    out_report->pixels = image.pixels;
+    out_report->width = image.width;
+    out_report->height = image.height;
+    out_report->bytes = image.bytes;
+    out_report->ops_applied = image.ops_applied;
+    out_report->ops_skipped = image.ops_skipped;
+    out_report->truncated = image.truncated ? 1 : 0;
+    out_report->coverage = qw_pdf_raster_diagnostic_coverage();
+    return (int)QW_STATUS_OK;
+}
+
+QWV_API void qwv_raster_report_free(QwvRasterReport *report) {
+    if (report == NULL) return;
+    size_t struct_size = report->struct_size;
+    free(report->pixels);
+    memset(report, 0, sizeof(*report));
+    report->struct_size = struct_size;
+}
+
 QWV_API void qwv_close(void *doc) {
     if (doc != NULL) qw_pdf_view_close((QwPdfViewDoc *)doc);
 }

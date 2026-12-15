@@ -68,3 +68,15 @@ dart pub get
 dart analyze
 dart test
 ```
+
+## 光栅诊断
+
+`Raster` 携带 `opsSkipped`、`truncated` 以及 `RasterDiagnostics`
+（`completeness`、`gaps`、`coverage`）。`RasterRequest.maxPixels` 可显式设置
+像素预算，`RasterRequest.allowTruncated` 允许返回被裁掉底部行的部分位图。
+旧动态库缺少 `qwv_raster_page_report` 时仍可正常渲染普通页，但干净页的完整性
+为 `unknown`，`allowTruncated: true` 会抛
+`EngineException(EngineErrorCode.unsupported)`。
+
+阶段覆盖、错误映射表和兼容性约定见
+[RASTER_DIAGNOSTICS.md](RASTER_DIAGNOSTICS.md)。

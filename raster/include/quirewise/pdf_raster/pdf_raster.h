@@ -53,6 +53,27 @@ typedef struct QwPdfRasterImage {
     int truncated;          /* 1 when the budget clipped the extent */
 } QwPdfRasterImage;
 
+/*
+ * Diagnostic coverage reported by qw_pdf_raster_diagnostic_coverage().
+ *
+ * The bits describe which incomplete-render conditions this build accounts
+ * for. They are additive and do not change the ABI of the structures above.
+ * Zero-length or otherwise degenerate geometry is not counted; allocation
+ * failures are reported as errors and are not part of ops_skipped.
+ *
+ * QW_PDF_RASTER_DIAG_COMPLETE_ACCOUNTING means every display-list operation
+ * this rasterizer wholly declines to apply (unknown op kinds, unsupported or
+ * failed image payloads, and text/font/glyph table index overflows, including
+ * inside soft-mask groups) is included in QwPdfRasterImage.ops_skipped. It
+ * does NOT cover glyph-level outline failures or empty glyphs (spaces, .notdef),
+ * allocation failures, or content the renderer omits before producing the
+ * display list. It does not mean every PDF feature is supported.
+ */
+#define QW_PDF_RASTER_DIAG_OPERATIONS 1u
+#define QW_PDF_RASTER_DIAG_IMAGE_DECODE 2u
+#define QW_PDF_RASTER_DIAG_TRUNCATION 4u
+#define QW_PDF_RASTER_DIAG_COMPLETE_ACCOUNTING 8u
+
 /* Fills options with the defaults above. */
 QW_API QwStatus qw_pdf_raster_options_init(QwPdfRasterOptions *options);
 
@@ -79,6 +100,9 @@ QW_API QwStatus qw_pdf_raster_page(const struct QwPdfViewDoc *doc, size_t index,
 QW_API void qw_pdf_raster_image_free(QwPdfRasterImage *image);
 
 QW_API uint32_t qw_pdf_raster_abi_version(void);
+
+/* Bitmask of QW_PDF_RASTER_DIAG_* facts this build can report. */
+QW_API uint32_t qw_pdf_raster_diagnostic_coverage(void);
 
 #ifdef __cplusplus
 }

@@ -32,7 +32,10 @@ be uploaded as a texture or written as PNG by a host.
 - 截断：预算不足时 `allow_truncated` 保留整宽、裁剪行，`image.truncated` 置 1；
 - 加密句柄：`ERR_SECURITY`。
 
-`ops_skipped` 只统计无法识别的显示列表 op kind（未知 op 按 `size` 跳过），
+`ops_skipped` 统计光栅器整体未应用的显示列表操作：未知 op kind、编码图像解码
+失败、不支持的图像负载，以及文本/字体表索引越界（含软遮罩组内）。逐字形轮廓
+提取失败、空字形、分配失败与 render 层省略不计入；各构建声明的覆盖范围见
+`pdf_raster.h` 的 `QW_PDF_RASTER_DIAG_*` 与 `qw_pdf_raster_diagnostic_coverage()`。
 文本、图像、描边、径向渐变、网格阴影与透明组均已实现。
 
 ## 缩略图
