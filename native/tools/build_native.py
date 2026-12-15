@@ -72,8 +72,8 @@ def main():
         "-DQUIREWISE_SRC_DIR=" + SRC,
         "-DBUILD_TESTING=OFF",
     ]
-    # quirewise-core calls __builtin_return_address(), which MSVC cannot link.
-    # clang-cl keeps the MSVC ABI (headers/linker) and provides the builtin.
+    # Windows CI keeps clang-cl for the shared wrapper's MSVC ABI. Static
+    # consumers can now link with MSVC cl directly; see the README.
     if is_windows:
         configure.append("-DCMAKE_C_COMPILER=clang-cl")
     for var, repo in SOURCE_VARS.items():

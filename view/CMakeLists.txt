@@ -68,6 +68,12 @@ else()
     target_compile_options(quirewise_pdf_view PRIVATE -Wall -Wextra -Wpedantic
         -Wshadow -Wstrict-prototypes -Wmissing-prototypes)
 endif()
+# MSVC's <stdatomic.h> is only usable with C17 and the experimental C11
+# atomics switch; CMake's C_STANDARD 11 emits /std:c11, which disables them.
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    set_property(TARGET quirewise_pdf_view PROPERTY C_STANDARD 17)
+    target_compile_options(quirewise_pdf_view PRIVATE /experimental:c11atomics)
+endif()
 if(UNIX)
     target_link_libraries(quirewise_pdf_view PUBLIC m)
 endif()

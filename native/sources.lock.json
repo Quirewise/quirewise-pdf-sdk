@@ -4,7 +4,7 @@
   "note": "Pinned Quirewise commits for the native build. CI clones exactly these; never builds floating main.",
   "repos": [
     { "name": "quirewise-types", "commit": "7b6f919937db1d7fad2d44682b45c8b86da9f635" },
-    { "name": "quirewise-core", "commit": "6ccc25814fabfedccb10f98c9f1b9beb3848a490" },
+    { "name": "quirewise-core", "commit": "06e90321250b192d6672c80ec4ecb5e16623c7ee" },
     { "name": "quirewise-charset", "commit": "d997cc61442c08e5c38b519621bbee57e71ff342" },
     { "name": "quirewise-crypto", "commit": "312efbc681ee420eb44b95a253ec16211cde513b" },
     { "name": "quirewise-deflate", "commit": "f6c72d6b1c8d559b2843acb1f41da84609247a1c" },

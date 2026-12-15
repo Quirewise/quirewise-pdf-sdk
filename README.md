@@ -109,6 +109,44 @@ UTF-8；不按路径重开、不提取页面内容。`/Title`、`/Author` 等字
 ABI 2；新符号 `qwv_metadata_info` / `qwv_metadata_free` 按需探测，返回的
 字符串是调用方拥有、需用 `qwv_metadata_free()` 释放的 UTF-8 副本。旧库缺少
 这两个符号时 Dart 绑定把元数据保持为 `unknown`，`title`/`author` 仍为 `null`。
+### 原生静态消费者（Windows x64）
+
+不需要 Dart 或共享 DLL 时，可以直接静态链接 `Quirewise::PdfRaster`。最小示例是
+`raster/examples/native_consumer.c`：在内存中构造 PDF，用
+`qw_pdf_view_open_memory()` 打开后立即覆写并释放输入，连续 20 次用
+`qw_pdf_raster_thumbnail()` 生成 128 × 96 缩略图，释放图像并关闭；同时覆盖空输入、
+损坏输入、像素预算、图像反复释放和锁定文档。
+
+```powershell
+# 先按上面的构建命令配置（--target 只构建消费者与所需库）
+cmake --build build --target quirewise_native_consumer
+build\raster\quirewise_native_consumer.exe
+build\raster\quirewise_native_consumer.exe --encrypted raster\tests\data\pdf\encrypted-rc4.pdf
+```
+
+MSVC 19.51 x64（Visual Studio 18 2026）与 MinGW GCC 15.2 x64 均已验证。CMake 会为
+MSVC 的 view 目标启用 C17 与 `/experimental:c11atomics`：MSVC 的 `<stdatomic.h>` 需要
+这两项才能使用 C11 原子操作，默认的 `/std:c11` 会报 C1189。core 的
+`QW_ARENA_TRACE` 调用位置在 MSVC 下改用 `_ReturnAddress()`，不再引用
+`__builtin_return_address`。该示例源文件同时是合法 C++（实测 `g++ -x c++` 与
+MSVC `/Tc` 都能链接同一组静态库并运行）。`--encrypted` 使用固定夹具，密码为
+`secret`。MSVC 默认使用 `/MD`，目标机需要 VC 运行库；若希望单文件分发，可加
+`-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`（`/MT`），此时消费者只导入
+`KERNEL32.dll`。
+
+安装后消费时，先构建全部目标（依赖的 `*_BUILD_TOOL` 也会被安装）：
+
+```powershell
+cmake --install build --prefix <prefix>
+cmake -S consumer -B consumer\build -G Ninja -DCMAKE_PREFIX_PATH=<prefix>
+```
+
+外部工程执行 `find_package(QuirewisePdfRaster CONFIG REQUIRED)` 后链接
+`Quirewise::PdfRaster` 即可。消费者只用 `quirewise/pdf_raster/pdf_raster.h` 与
+`quirewise/pdf_view/pdf_view.h` 及其传递头文件；静态库清单见安装前缀
+`lib/cmake/QuirewisePdfRaster/QuirewisePdfRasterTargets.cmake`。C SDK 与
+`native/sources.lock.json` 固定的 11 个依赖均为 MIT；`native/` 的共享 DLL 封装与工具
+为 Apache-2.0，原 MIT 声明保留在 `native/LICENSES/MIT.txt`。
 
 ## 版本与发布
 

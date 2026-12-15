@@ -122,6 +122,8 @@ install(FILES
 
 
 option(QUIREWISE_PDF_RASTER_BUILD_TOOL "Build the pdfrasterdump golden tool" ON)
+option(QUIREWISE_PDF_RASTER_BUILD_CONSUMER_EXAMPLE
+       "Build the minimal native consumer example" ON)
 
 if(QUIREWISE_PDF_RASTER_BUILD_TOOL)
     add_executable(pdfrasterdump tools/pdfrasterdump.c)
@@ -131,6 +133,20 @@ if(QUIREWISE_PDF_RASTER_BUILD_TOOL)
         target_compile_options(pdfrasterdump PRIVATE /W4)
     else()
         target_compile_options(pdfrasterdump PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endif()
+
+if(QUIREWISE_PDF_RASTER_BUILD_CONSUMER_EXAMPLE)
+    add_executable(quirewise_native_consumer examples/native_consumer.c)
+    target_compile_features(quirewise_native_consumer PRIVATE c_std_11)
+    target_link_libraries(quirewise_native_consumer PRIVATE Quirewise::PdfRaster)
+    if(MSVC)
+        target_compile_options(quirewise_native_consumer PRIVATE /W4)
+        target_compile_definitions(quirewise_native_consumer PRIVATE
+            _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(quirewise_native_consumer PRIVATE -Wall -Wextra
+            -Wpedantic)
     endif()
 endif()
 
@@ -209,6 +225,13 @@ if(BUILD_TESTING)
         COMMAND quirewise_pdf_raster_region_test)
     set_tests_properties(quirewise_pdf_raster_region_test PROPERTIES
         ENVIRONMENT "QW_PDF_RASTER_TMP_DIR=${CMAKE_CURRENT_BINARY_DIR}")
+    if(TARGET quirewise_native_consumer)
+        add_test(NAME quirewise_native_consumer
+            COMMAND quirewise_native_consumer)
+        add_test(NAME quirewise_native_consumer_encrypted
+            COMMAND quirewise_native_consumer --encrypted
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf/encrypted-rc4.pdf")
+    endif()
     if(TARGET pdfrasterdump)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
