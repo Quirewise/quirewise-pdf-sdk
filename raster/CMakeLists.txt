@@ -267,6 +267,19 @@ if(BUILD_TESTING)
     set_tests_properties(quirewise_pdf_raster_cancel_stress PROPERTIES
         ENVIRONMENT "QW_PDF_RASTER_CANCEL_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cancel"
         TIMEOUT 300)
+
+    add_executable(quirewise_pdf_raster_type1_test tests/pdf_raster_type1_test.c)
+    target_compile_features(quirewise_pdf_raster_type1_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_raster_type1_test PRIVATE Quirewise::PdfRaster)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_raster_type1_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_raster_type1_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_raster_type1_test
+        COMMAND quirewise_pdf_raster_type1_test)
+    set_tests_properties(quirewise_pdf_raster_type1_test PROPERTIES
+        ENVIRONMENT "QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
     if(TARGET pdfrasterdump)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
