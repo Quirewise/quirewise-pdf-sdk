@@ -104,22 +104,24 @@ QW_API QwStatus qw_pdf_raster_options_init(QwPdfRasterOptions *options);
 /*
  * Rasterizes page `index` into an RGBA8 image. The effective CropBox (with
  * /Rotate and /UserUnit applied) defines the extent, scaled by options->scale.
- * Locked documents report ERR_SECURITY. Release with qw_pdf_raster_image_free().
+ * Locked documents report ERR_SECURITY (-13). Release with
+ * qw_pdf_raster_image_free().
  */
+QW_API QwStatus qw_pdf_raster_page(const struct QwPdfViewDoc *doc, size_t index,
+                                   const QwPdfRasterOptions *options,
+                                   QwPdfRasterImage *out_image);
+
 /*
  * Renders a thumbnail that fits within max_width x max_height device pixels.
  * The page is never upscaled beyond options->scale (default 1). Values below 1
- * are rejected. Release with qw_pdf_raster_image_free().
+ * are rejected. Locked documents report ERR_SECURITY (-13) and the output is
+ * zeroed first. Release with qw_pdf_raster_image_free().
  */
 QW_API QwStatus qw_pdf_raster_thumbnail(const struct QwPdfViewDoc *doc,
                                         size_t index, uint32_t max_width,
                                         uint32_t max_height,
                                         const QwPdfRasterOptions *options,
                                         QwPdfRasterImage *out_image);
-
-QW_API QwStatus qw_pdf_raster_page(const struct QwPdfViewDoc *doc, size_t index,
-                                   const QwPdfRasterOptions *options,
-                                   QwPdfRasterImage *out_image);
 
 /*
  * Rasterizes page `index` for an explicit output purpose. VIEW applies
