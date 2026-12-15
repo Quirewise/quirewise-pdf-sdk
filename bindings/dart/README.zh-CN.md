@@ -192,6 +192,13 @@ try {
 `EngineErrorCode.unsupported`，不会静默退化为不可取消渲染；不传 `operation`
 的旧 `rasterize(request)` 行为不变。
 
+仅含 U07 取消符号、没有统一 `qwv_raster_page_ex` 的库：整页 legacy 取消回退到
+`qwv_raster_page_cancellable`；该入口不输出 `truncated`，因此
+`allowTruncated: true` 与 `operation` 同时使用会抛 `unsupported`，不会把可能
+截断的结果报成 `truncated=false`；区域与非 legacy 用途请求仍抛 `unsupported`。
+回退与 `allowTruncated` 互斥约定见
+[RASTER_DIAGNOSTICS.md](RASTER_DIAGNOSTICS.md)。
+
 统一库通过 `QwvRasterRequest.operation_id` 携带取消；预取消在页面、锁定与预算
 检查之前即返回 `-12`。原生调用前的预检失败（锁定文档、非法区域/缩放/预算参数、
 不可用操作）不会提交操作：新分配的操作保持 `queued`，调用方应在失败后

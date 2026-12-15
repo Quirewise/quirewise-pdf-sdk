@@ -215,6 +215,14 @@ called from any isolate. When the loaded native library predates the
 non-cancellable render. Plain `rasterize(request)` without an operation keeps
 the legacy behaviour.
 
+On a U07-only library (cancel symbols but no unified `qwv_raster_page_ex`), a
+whole-page legacy cancellation falls back to `qwv_raster_page_cancellable`;
+that entry has no `truncated` output, so `allowTruncated: true` together with
+an `operation` raises `unsupported` instead of reporting `truncated=false`.
+Region and non-legacy purpose requests still raise `unsupported`. See
+[RASTER_DIAGNOSTICS.md](RASTER_DIAGNOSTICS.md) for the fallback and
+`allowTruncated` mutual-exclusion contract.
+
 On the unified library cancellation is carried by
 `QwvRasterRequest.operation_id`; a pre-cancelled operation returns `-12` before
 page, lock or budget work. Preflight failures raised before the native call
