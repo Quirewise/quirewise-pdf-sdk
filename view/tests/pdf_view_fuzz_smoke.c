@@ -136,18 +136,18 @@ int main(void) {
     const char *dir = getenv("QW_PDF_VIEW_DATA_DIR");
     /*
      * The content-flags seeds cover text, hidden OCR layers, unknown content
-     * and form/annotation appearances.  04-transparent.pdf is deliberately not
-     * a seed: mutating its /SMask image exposes a pre-existing leak in
-     * qw_pdf_view_image_from_stream()'s error paths (out->mask is not freed
-     * when the sample-size check fails).  That finding is reported separately
-     * to the leak owner instead of being mixed into this card.
+     * and form/annotation appearances. 04-transparent.pdf is included now
+     * that the /SMask copies are released on every qw_pdf_view_image_from_stream
+     * error path and on snapshot destruction (fix view: release image soft-mask
+     * copies and temp paths); mutating it keeps that ownership path covered.
      */
     const char *names[] = {"text-lines.pdf",
                            "annot-square.pdf",
                            "cropbox.pdf",
                            "content-flags/02-hidden-ocr.pdf",
                            "content-flags/05-unknown.pdf",
-                           "content-flags/06-form-annot.pdf"};
+                           "content-flags/06-form-annot.pdf",
+                           "content-flags/04-transparent.pdf"};
     char path[1024];
     size_t i;
     int opened = 0;
