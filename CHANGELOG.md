@@ -25,6 +25,14 @@
   预算、`operation_id`；`QwvRasterReport` 80 字节）与
   `qwv_raster_abi_version()=3`。同一调用返回跳过、截断、缺失外观与取消结果；
   预取消 `-12` 优先于锁定/预算；失败不分配像素。保持 ABI 2 与旧符号。
+- 可见行为变化（U04 `/UserUnit` 修复）：旧入口 `qw_pdf_raster_page()` 与
+  `qwv_raster_page()` 的光栅范围改按显示尺寸（有效 CropBox × `/UserUnit`，
+  只乘一次）计算；`/UserUnit != 1` 的页面输出尺寸随之改变（例如
+  `/UserUnit 2`、100×50 用户空间页面在 scale=1 时由旧的 100×50 变为
+  200×100，像素数相应增加），`/UserUnit == 1` 的页面像素不变。这属于尺寸
+  计算修复，但旧调用方可观察到输出宽高变化：需要保持旧尺寸的调用方应自行
+  换算，或按显示尺寸更新缓存/布局预期。维护者需确认是否接受该行为变化
+  （迁移提示见 `bindings/dart/MIGRATION-0.64.md`）。
 - Dart 区域与用途：`RasterRequest` 增加显示空间 `x/y/width/height`、
   `maxPixels`、`allowTruncated`、`purpose`（`RasterPurpose`）；输出框优先于
   `scale`；`rasterize(..., operation:)` 映射 `operation_id`。旧库缺统一
@@ -62,7 +70,8 @@
   入口：VIEW 按注释 `Hidden`/`NoView` 与 `/AS /Event /View`、`/Usage /View`
   过滤，PRINT 按 `Hidden`/`Print` 与 `/AS /Event /Print`、`/Usage /Print`
   过滤。新增 `qwv_raster_purpose_mask()` 与 `qwv_raster_page_for_purpose()`，
-  保持 ABI 2 与全部旧 `qwv_*` 符号；旧入口的默认阅读行为与像素不变。
+  保持 ABI 2 与全部旧 `qwv_*` 符号；除上述 `/UserUnit` 光栅尺寸修复外，
+  旧入口的默认阅读行为与像素不变。
 - 新增注释用途快照与渲染/光栅诊断（缺 `/AP /N`、Widget 子集、
   `/NeedAppearances`、用途标志与不完整标志），新增合成用途样本
   `raster/tests/data/purpose/` 与逐区域像素断言矩阵；调用端不得以
