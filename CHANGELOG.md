@@ -7,7 +7,9 @@
   所有者）与有效打印权限（未知/允许/仅受限质量/禁止）；Dart
   `DocumentInfo.security`、`DocumentSecurity` 与可空 `encrypted`。加密事实
   不因解锁改变，`UNKNOWN` 不得当允许；`/PrintScaling` 偏好与权限分离。
-  SDK 锁将 `quirewise-pdf` 升到 `a238c60`（权限/会话接口）。
+  SDK 锁将 `quirewise-pdf` 升到 `13cdb71`（= `2a706b6` 治理拆分 +
+  `a9c150e` 泄漏修复 + `8ec06ff` TeX 空格 + U01 `a238c60` 权限/会话接口；
+  U 兼容无 Type1 变体，发行锁不含 Type1 字形映射）。
 - 光栅诊断（U02）：`qw_pdf_raster_diagnostic_coverage()`、qwv
   `qwv_raster_page_report`/`qwv_raster_report_free`/`qwv_raster_diagnostic_coverage`
   与统一 80 字节 `QwvRasterReport`（九字段前缀 + U03 三字段）；`ops_skipped`
