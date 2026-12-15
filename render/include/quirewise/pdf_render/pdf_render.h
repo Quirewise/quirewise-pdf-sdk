@@ -33,6 +33,15 @@ extern "C" {
 /* Display list version; consumers reject versions they do not know. */
 #define QW_PDF_DISPLAY_LIST_VERSION 21u
 
+/*
+ * Bits for QwPdfDisplayList.flags (previously reserved). A legacy
+ * qw_pdf_render_page() call leaves the flags at 0. A purpose-aware call sets
+ * exactly one of these so consumers can tell which content semantics were
+ * applied without re-parsing the document.
+ */
+#define QW_PDF_DISPLAY_LIST_FLAG_VIEW_PURPOSE 1u
+#define QW_PDF_DISPLAY_LIST_FLAG_PRINT_PURPOSE 2u
+
 typedef struct QwPdfRenderMatrix {
     double a;
     double b;
@@ -337,12 +346,43 @@ typedef struct QwPdfDisplayList {
 } QwPdfDisplayList;
 
 /*
+ * Completeness information for a purpose-aware render. `annotations_painted`
+ * counts annotations whose appearance was emitted; `annotations_missing_
+ * appearance` counts annotations that should be painted for the requested
+ * purpose but have no usable /AP /N appearance stream (the Widget subset is
+ * reported separately). A nonzero missing count means the display list is
+ * incomplete and must not be reported as a faithful print or screen render.
+ */
+typedef struct QwPdfRenderDiagnostics {
+    size_t struct_size;                    /* sizeof(QwPdfRenderDiagnostics) */
+    QwPdfPurpose purpose;                  /* the requested purpose */
+    size_t annotations_total;              /* valid annotation dictionaries */
+    size_t annotations_for_purpose;        /* annotations with paint = 1 */
+    size_t annotations_painted;            /* appearance ops emitted */
+    size_t annotations_missing_appearance; /* paint but no usable /AP /N */
+    size_t widgets_missing_appearance;     /* Widget subset above */
+    int needs_appearances;                 /* /AcroForm /NeedAppearances */
+} QwPdfRenderDiagnostics;
+
+/*
  * Interprets page `index` into a display list. Returns QW_STATUS_OK on
  * success; QW_STATUS_ERR_SECURITY while the document is locked;
  * QW_STATUS_ERR_RESOURCE_LIMIT when an op budget or the q/Q depth is exceeded.
+ * This historical entry point keeps legacy annotation painting; use
+ * qw_pdf_render_page_for_purpose() for spec-level VIEW/PRINT filtering.
  */
 QW_API QwStatus qw_pdf_render_page(QwPdfViewDoc *doc, size_t index,
                                    QwPdfDisplayList *out_list);
+
+/*
+ * Interprets page `index` for `purpose`. VIEW applies annotation Hidden/NoView
+ * flags and optional-content viewing states; PRINT applies annotation
+ * Hidden/Print flags and optional-content printing states. The display list
+ * layout and version are unchanged. `out_diagnostics` may be NULL.
+ */
+QW_API QwStatus qw_pdf_render_page_for_purpose(
+    QwPdfViewDoc *doc, size_t index, QwPdfPurpose purpose,
+    QwPdfDisplayList *out_list, QwPdfRenderDiagnostics *out_diagnostics);
 
 /* Releases a display list. Resets the struct; NULL is accepted. */
 QW_API void qw_pdf_display_list_free(QwPdfDisplayList *list);

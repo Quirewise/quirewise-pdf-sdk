@@ -50,7 +50,8 @@ if(NOT TARGET Quirewise::PdfView)
 endif()
 
 add_library(quirewise_pdf_render ${QW_LIBRARY_TYPE}
-    src/pdf_render.c)
+    src/pdf_render.c
+    src/pdf_render_annotations.c)
 add_library(Quirewise::PdfRender ALIAS quirewise_pdf_render)
 set_target_properties(quirewise_pdf_render PROPERTIES
     EXPORT_NAME PdfRender

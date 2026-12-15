@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "pdf_raster_internal.h"
+
 #include "quirewise/jbig2/jbig2.h"
 #include "quirewise/jp2/jp2.h"
 #include "quirewise/pdf/internal/pdf_internal.h"
@@ -13,7 +15,6 @@
 #include "quirewise/pdf_view/pdf_view.h"
 
 #define QW_RASTER_MAX_SAVE 16
-#define QW_RASTER_DEFAULT_PIXELS ((size_t)4096u * 4096u)
 
 typedef struct RasterPoint {
     double x;
@@ -1616,19 +1617,6 @@ static void qw_raster_restore(RasterCtx *ctx) {
     }
 }
 
-QwStatus qw_pdf_raster_options_init(QwPdfRasterOptions *options) {
-    if (options == NULL) {
-        return QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    memset(options, 0, sizeof(*options));
-    options->struct_size = sizeof(*options);
-    options->scale = 1.0;
-    options->background = 0xFFFFFFFFu;
-    options->max_pixels = QW_RASTER_DEFAULT_PIXELS;
-    options->has_viewport = 0;
-    options->allow_truncated = 0;
-    return QW_STATUS_OK;
-}
 
 static void qw_raster_group_begin(RasterCtx *ctx, const QwPdfRenderOp *op) {
     size_t bytes = (size_t)ctx->width * (size_t)ctx->height * 4u;
@@ -2000,61 +1988,13 @@ for (i = begin; i < end; ++i) {
 }
 
 
-QwStatus qw_pdf_raster_thumbnail(const QwPdfViewDoc *doc, size_t index,
-                                 uint32_t max_width, uint32_t max_height,
-                                 const QwPdfRasterOptions *options,
-                                 QwPdfRasterImage *out_image) {
-    QwPdfViewPageInfo info;
-    QwPdfRasterOptions local;
-    double base_scale;
-    double scale;
-    int width_px;
-    int height_px;
 
-    if (doc == NULL || out_image == NULL || max_width == 0u ||
-        max_height == 0u) {
-        return QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    memset(&info, 0, sizeof(info));
-    if (qw_pdf_view_page_info(doc, index, &info) != QW_STATUS_OK) {
-        return QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    if (!(info.width > 0.0) || !(info.height > 0.0)) {
-        return QW_STATUS_ERR_FORMAT;
-    }
-    if (options != NULL) {
-        local = *options;
-    } else {
-        (void)qw_pdf_raster_options_init(&local);
-    }
-    base_scale = local.scale > 0.0 ? local.scale : 1.0;
-    scale = base_scale;
-    if (scale * info.width > (double)max_width) {
-        scale = (double)max_width / info.width;
-    }
-    if (scale * info.height > (double)max_height) {
-        double by_height = (double)max_height / info.height;
-        if (by_height < scale) {
-            scale = by_height;
-        }
-    }
-    if (!(scale > 0.0)) {
-        return QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    width_px = (int)ceil(info.width * scale);
-    height_px = (int)ceil(info.height * scale);
-    while (width_px > (int)max_width || height_px > (int)max_height) {
-        scale *= 0.999;
-        width_px = (int)ceil(info.width * scale);
-        height_px = (int)ceil(info.height * scale);
-    }
-    local.scale = scale;
-    return qw_pdf_raster_page(doc, index, &local, out_image);
-}
-
-QwStatus qw_pdf_raster_page(const QwPdfViewDoc *doc, size_t index,
-                            const QwPdfRasterOptions *options,
-                            QwPdfRasterImage *out_image) {
+QwStatus qw_pdf_raster_page_impl(const QwPdfViewDoc *doc, size_t index,
+                                        int legacy_purpose,
+                                        QwPdfPurpose purpose,
+                                        const QwPdfRasterOptions *options,
+                                        QwPdfRasterImage *out_image,
+                                        QwPdfRasterDiagnostics *out_diag) {
     QwPdfViewPageInfo info;
     QwPdfRasterOptions defaults;
     QwPdfDisplayList list;
@@ -2066,6 +2006,11 @@ QwStatus qw_pdf_raster_page(const QwPdfViewDoc *doc, size_t index,
     size_t i;
     QwStatus status;
 
+    if (out_diag != NULL) {
+        memset(out_diag, 0, sizeof(*out_diag));
+        out_diag->struct_size = sizeof(*out_diag);
+        out_diag->purpose = purpose;
+    }
     if (doc == NULL || out_image == NULL) {
         return QW_STATUS_ERR_INVALID_ARGUMENT;
     }
@@ -2178,7 +2123,32 @@ QwStatus qw_pdf_raster_page(const QwPdfViewDoc *doc, size_t index,
         ctx.doc = doc;
         ctx.page_index = index;
         memset(&list, 0, sizeof(list));
-        status = qw_pdf_render_page((QwPdfViewDoc *)doc, index, &list);
+        if (legacy_purpose) {
+            status = qw_pdf_render_page((QwPdfViewDoc *)doc, index, &list);
+        } else {
+            QwPdfRenderDiagnostics render_diag;
+            memset(&render_diag, 0, sizeof(render_diag));
+            status = qw_pdf_render_page_for_purpose(
+                (QwPdfViewDoc *)doc, index, purpose, &list, &render_diag);
+            if (status == QW_STATUS_OK && out_diag != NULL) {
+                out_diag->purpose = purpose;
+                out_diag->flags |= QW_PDF_RASTER_DIAG_FLAG_PURPOSE_APPLIED;
+                out_diag->annotations_missing_appearance =
+                    render_diag.annotations_missing_appearance;
+                out_diag->widgets_missing_appearance =
+                    render_diag.widgets_missing_appearance;
+                out_diag->needs_appearances =
+                    render_diag.needs_appearances;
+                if (render_diag.annotations_missing_appearance > 0u) {
+                    out_diag->flags |=
+                        QW_PDF_RASTER_DIAG_FLAG_INCOMPLETE;
+                }
+                if (render_diag.needs_appearances) {
+                    out_diag->flags |=
+                        QW_PDF_RASTER_DIAG_FLAG_NEEDS_APPEARANCES;
+                }
+            }
+        }
         if (status != QW_STATUS_OK) {
             qw_pdf_display_list_free(&list);
             free(ctx.pixels);
@@ -2204,6 +2174,7 @@ QwStatus qw_pdf_raster_page(const QwPdfViewDoc *doc, size_t index,
         return QW_STATUS_OK;
     }
 }
+
 
 void qw_pdf_raster_image_free(QwPdfRasterImage *image) {
     if (image == NULL) {

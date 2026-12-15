@@ -40,6 +40,17 @@ target_link_libraries(app PRIVATE Quirewise::PdfRender)
 已完成（0.60.0）：显示列表 v20 / render ABI 22，覆盖路径、文本、图像、渐变、
 网格、图案、注释外观与透明组；R2（RGBA 输出）由 `raster/` 子目录交付。
 
+## 屏幕与打印用途
+
+`qw_pdf_render_page_for_purpose(doc, page, purpose, &list, &diagnostics)` 在
+解释内容流与注释外观时按 `QwPdfPurpose` 评估 `/OC` 与注释 `/F`：VIEW 使用
+`Hidden`/`NoView` 与 `/AS /Event /View`、`/Usage /View`，PRINT 使用
+`Hidden`/`Print` 与 `/AS /Event /Print`、`/Usage /Print`。显示列表布局与版本
+不变，仅 `QwPdfDisplayList.flags` 标记用途（`QW_PDF_DISPLAY_LIST_FLAG_*`）；
+`QwPdfRenderDiagnostics` 汇总应绘制但缺 `/AP /N` 的注释、Widget 子集与
+`/NeedAppearances`。历史 `qw_pdf_render_page()` 保持原行为（注释不按 `/F`
+过滤，可选内容只看 `/D /ON`、`/OFF`），不写用途标志。
+
 ## 内联图像
 
 `BI … ID <data> EI` 由 view 扫描并给出偏移与载荷；解释器在 `BI` 处产出

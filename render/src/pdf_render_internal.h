@@ -1,0 +1,118 @@
+#ifndef QUIREWISE_PDF_RENDER_INTERNAL_H
+#define QUIREWISE_PDF_RENDER_INTERNAL_H
+
+/*
+ * Private interpreter layout and helpers shared by pdf_render.c and
+ * pdf_render_annotations.c. Not installed; the public ABI is pdf_render.h.
+ */
+
+#include "quirewise/pdf_render/pdf_render.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define QW_PDF_MAX_DEPTH 64u
+#define QW_PDF_MAX_OPERANDS 64u
+
+typedef struct QwPdfGraphicsState {
+    QwPdfRenderMatrix ctm;
+    double fill[3];
+    double stroke[3];
+    double line_width;
+    double char_spacing;
+    double word_spacing;
+    char font_name[64];
+    double font_size;
+    double leading;
+    double horizontal_scale;
+    double rise;
+    int text_render_mode;
+} QwPdfGraphicsState;
+
+typedef struct QwPdfInterpreter {
+    QwPdfGraphicsState state;
+    QwPdfGraphicsState stack[QW_PDF_MAX_DEPTH];
+    size_t depth;
+    double operands[QW_PDF_MAX_OPERANDS];
+    size_t operand_count;
+    double current_x;
+    double current_y;
+    int path_open;
+    int pending_clip;
+    int pending_clip_rule;
+    QwPdfRenderOp *ops;
+    size_t op_count;
+    size_t op_capacity;
+    int stop;
+    /* text state */
+    char pending_name[64];
+    int has_pending_name;
+    QwPdfViewDoc *doc;
+    size_t page_index;
+    QwPdfRenderMatrix tm;
+    QwPdfRenderMatrix tlm;
+    int text_active;
+    size_t last_clip_op; /* one-based index within the current BT/ET */
+    int oc_hidden;
+    /* display list text tables */
+    char *strings;
+    size_t strings_size;
+    size_t strings_capacity;
+    QwPdfRenderTextEntry *texts;
+    size_t text_count;
+    size_t text_capacity;
+    /* page image table and emitted image entries */
+    const QwPdfViewPageImages *page_images;
+    QwPdfRenderImageEntry *images;
+    size_t image_count;
+    size_t image_capacity;
+    QwPdfRenderFontEntry *fonts;
+    size_t font_count;
+    QwPdfRenderGlyph *glyphs;
+    size_t glyph_count;
+    uint32_t pending_font_index;
+    uint32_t pending_glyph_offset;
+    uint32_t pending_glyph_count;
+    const QwPdfViewPageForms *forms;
+    size_t form_depth;
+    QwPdfViewScope *scopes[16];
+    size_t scope_depth;
+    QwPdfRenderPattern *patterns;
+    size_t pattern_count;
+    size_t pattern_capacity;
+    int current_pattern;
+    size_t pattern_depth;
+    QwPdfRenderStop *stops;
+    size_t stop_count;
+    size_t stop_capacity;
+    QwPdfRenderRamp *ramps;
+    size_t ramp_count;
+    size_t ramp_capacity;
+    const QwPdfViewPageInlineImages *inlines;
+    size_t inline_cursor;
+    QwPdfRenderMeshVertex *mesh_vertices;
+    size_t mesh_vertex_count;
+    size_t mesh_vertex_capacity;
+    QwPdfRenderMeshTriangle *mesh_triangles;
+    size_t mesh_triangle_count;
+    size_t mesh_triangle_capacity;
+    QwPdfPurpose purpose;
+    int legacy_purpose;
+    QwPdfRenderDiagnostics *diagnostics;
+    size_t annotations_painted;
+} QwPdfInterpreter;
+
+QwPdfRenderMatrix qw_pdf_multiply(QwPdfRenderMatrix left,
+                                  QwPdfRenderMatrix right);
+QwPdfRenderOp *qw_pdf_emit(QwPdfInterpreter *interpreter, uint32_t kind);
+QwPdfRenderMatrix qw_pdf_translate(double tx, double ty);
+void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
+                             const uint8_t *data, size_t size);
+void qw_pdf_emit_bbox_clip(QwPdfInterpreter *interpreter,
+                           const QwPdfViewBox *box);
+void qw_pdf_emit_annotations(QwPdfInterpreter *interpreter, QwPdfViewDoc *doc,
+                             size_t index);
+void qw_pdf_emit_annotations_for_purpose(QwPdfInterpreter *interpreter,
+                                         QwPdfViewDoc *doc, size_t index);
+
+#endif /* QUIREWISE_PDF_RENDER_INTERNAL_H */

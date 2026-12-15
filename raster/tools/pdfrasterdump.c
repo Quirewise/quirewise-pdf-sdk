@@ -9,11 +9,16 @@
 
 int main(int argc, char **argv) {
     const char *path = NULL;
+    const char *rgba_path = NULL;
+    const char *purpose_name = NULL;
     long page = 0;
     double scale = 1.0;
+    int purpose = -1;
+    int show_diagnostics = 0;
     QwPdfViewDoc *doc = NULL;
     QwPdfRasterOptions options;
     QwPdfRasterImage image;
+    QwPdfRasterDiagnostics diagnostics;
     QwError error;
     QwStatus status;
     long long non_background = 0;
@@ -29,12 +34,30 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--scale") == 0 &&
                    i + 1u < (size_t)argc) {
             scale = strtod(argv[++i], NULL);
+        } else if (strcmp(argv[i], "--purpose") == 0 &&
+                   i + 1u < (size_t)argc) {
+            purpose_name = argv[++i];
+            if (strcmp(purpose_name, "view") == 0) {
+                purpose = (int)QW_PDF_PURPOSE_VIEW;
+            } else if (strcmp(purpose_name, "print") == 0) {
+                purpose = (int)QW_PDF_PURPOSE_PRINT;
+            } else {
+                fprintf(stderr, "unknown purpose: %s\n", purpose_name);
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--rgba") == 0 &&
+                   i + 1u < (size_t)argc) {
+            rgba_path = argv[++i];
+        } else if (strcmp(argv[i], "--diagnostics") == 0) {
+            show_diagnostics = 1;
         } else if (path == NULL) {
             path = argv[i];
         }
     }
     if (path == NULL) {
-        fprintf(stderr, "usage: %s [--page N] [--scale S] FILE.pdf\n",
+        fprintf(stderr, "usage: %s [--page N] [--scale S] "
+                        "[--purpose view|print] [--rgba OUT] [--diagnostics] "
+                        "FILE.pdf\n",
                 argv[0]);
         return 2;
     }
@@ -47,7 +70,14 @@ int main(int argc, char **argv) {
     qw_pdf_raster_options_init(&options);
     options.scale = scale;
     memset(&image, 0, sizeof(image));
-    status = qw_pdf_raster_page(doc, (size_t)page, &options, &image);
+    memset(&diagnostics, 0, sizeof(diagnostics));
+    if (purpose >= 0) {
+        status = qw_pdf_raster_page_for_purpose(
+            doc, (size_t)page, (QwPdfPurpose)purpose, &options, &image,
+            &diagnostics);
+    } else {
+        status = qw_pdf_raster_page(doc, (size_t)page, &options, &image);
+    }
     if (status != QW_STATUS_OK) {
         fprintf(stderr, "raster failed: %s\n", qw_status_name(status));
         qw_pdf_view_close(doc);
@@ -78,6 +108,26 @@ int main(int argc, char **argv) {
            non_background > 0 ? sum_g / non_background : 0,
            non_background > 0 ? sum_b / non_background : 0,
            image.ops_skipped);
+    if (show_diagnostics || purpose_name != NULL) {
+        printf("diagnostics purpose=%s missing_annotations=%llu "
+               "missing_widgets=%llu needs_appearances=%d flags=%u\n",
+               purpose_name != NULL ? purpose_name : "legacy",
+               (unsigned long long)diagnostics.annotations_missing_appearance,
+               (unsigned long long)diagnostics.widgets_missing_appearance,
+               diagnostics.needs_appearances, diagnostics.flags);
+    }
+    if (rgba_path != NULL) {
+        FILE *rgba = fopen(rgba_path, "wb");
+        if (rgba == NULL) {
+            fprintf(stderr, "cannot write %s\n", rgba_path);
+        } else {
+            size_t written = fwrite(image.pixels, 1u, image.bytes, rgba);
+            fclose(rgba);
+            if (written != image.bytes) {
+                fprintf(stderr, "short write to %s\n", rgba_path);
+            }
+        }
+    }
     qw_pdf_raster_image_free(&image);
     qw_pdf_view_close(doc);
     return 0;

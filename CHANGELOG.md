@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- 新增屏幕/打印用途接口 `QwPdfPurpose` 与 view/render/raster 的 `*_for_purpose`
+  入口：VIEW 按注释 `Hidden`/`NoView` 与 `/AS /Event /View`、`/Usage /View`
+  过滤，PRINT 按 `Hidden`/`Print` 与 `/AS /Event /Print`、`/Usage /Print`
+  过滤。新增 `qwv_raster_purpose_mask()` 与 `qwv_raster_page_for_purpose()`，
+  保持 ABI 2 与全部旧 `qwv_*` 符号；旧入口的默认阅读行为与像素不变。
+- 新增注释用途快照与渲染/光栅诊断（缺 `/AP /N`、Widget 子集、
+  `/NeedAppearances`、用途标志与不完整标志），新增合成用途样本
+  `raster/tests/data/purpose/` 与逐区域像素断言矩阵；调用端不得以
+  `ops_skipped == 0` 判定打印完整。
+
 ## 0.63.0 - 2026-12-14
 
 - 显示列表版本升至 21。文字指令增加字距、词距和延迟裁剪字段。

@@ -55,6 +55,38 @@ QwStatus status = qw_pdf_raster_page(doc, 0, &options, &image);
 qw_pdf_raster_image_free(&image);
 ```
 
+## 屏幕与打印用途
+
+`qw_pdf_raster_page_for_purpose(doc, page, purpose, &options, &image,
+&diagnostics)` 与 `qwv_raster_page_for_purpose()` 接受显式用途
+（`QW_PDF_PURPOSE_VIEW` / `QW_PDF_PURPOSE_PRINT`）。VIEW 按注释 `Hidden` /
+`NoView` 和可选内容 `/AS /Event /View`、`/Usage /View` 过滤；PRINT 按
+`Hidden` / `Print` 和 `/AS /Event /Print`、`/Usage /Print` 过滤。view、
+render、raster 三层分别有 `*_for_purpose` 入口，旧入口保持原有阅读行为
+（注释不按 `/F` 过滤，可选内容只看 `/D /ON`、`/OFF`）。
+
+打印调用端必须读取诊断，不能用 `ops_skipped == 0` 证明完整：
+`QwPdfRasterDiagnostics` 报告 `annotations_missing_appearance`、
+`widgets_missing_appearance`、`needs_appearances` 与
+`QW_PDF_RASTER_DIAG_FLAG_*`。存在应绘制但无可用 `/AP /N` 的注释时
+`QW_PDF_RASTER_DIAG_FLAG_INCOMPLETE` 置位；此时位图缺少内容，不得当作完整
+打印或屏幕输出。C 接口通过 `options.allow_truncated` 与 `image.truncated`
+表达像素预算截断，预算不足默认返回 `ERR_RESOURCE_LIMIT`，同一次调用同时
+返回跳过计数与缺失外观诊断。`qwv_raster_page_for_purpose()` 当前在预算不足时
+返回 `ERR_RESOURCE_LIMIT`；把预算截断、跳过计数与用途诊断合并到同一个 qwv
+入口由 U02 的 report 接口在集成时完成。
+
+用途与打印授权相互独立：PRINT 只决定“按打印语义绘制什么”，不检查、也不
+代表打印权限。调用端必须先按 U01 的有效权限字段判断是否允许打印（含仅受限
+质量时不得输出原始文档/全分辨率位图），再调用用途渲染；成功渲染不等于获得
+授权。
+
+合成样本、生成方式、像素区域断言与已知限制见
+[`tests/data/purpose/README.md`](tests/data/purpose/README.md)；样本矩阵由
+`tests/generate_purpose_samples.py` 生成，`tests/pdf_raster_purpose_matrix.py`
+在 CTest 中逐区域断言。旧 `qwv_*` 符号与 ABI 2 保持不变；新调用端先探测
+`qwv_raster_purpose_mask()` 或新符号，旧库缺能力时不得把屏幕输出当作打印输出。
+
 ## 构建
 
 ```powershell

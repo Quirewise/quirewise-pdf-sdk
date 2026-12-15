@@ -74,6 +74,26 @@ typedef struct QwPdfRasterImage {
 #define QW_PDF_RASTER_DIAG_TRUNCATION 4u
 #define QW_PDF_RASTER_DIAG_COMPLETE_ACCOUNTING 8u
 
+/*
+ * Completeness information for qw_pdf_raster_page_for_purpose(). The legacy
+ * page/thumbnail entry points do not produce this structure. A nonzero
+ * annotations_missing_appearance count (QW_PDF_RASTER_DIAG_FLAG_INCOMPLETE)
+ * means the bitmap omits content that the requested purpose should show; the
+ * caller must not treat it as a faithful render.
+ */
+#define QW_PDF_RASTER_DIAG_FLAG_PURPOSE_APPLIED 1u
+#define QW_PDF_RASTER_DIAG_FLAG_INCOMPLETE 2u
+#define QW_PDF_RASTER_DIAG_FLAG_NEEDS_APPEARANCES 4u
+
+typedef struct QwPdfRasterDiagnostics {
+    size_t struct_size;                    /* sizeof(QwPdfRasterDiagnostics) */
+    QwPdfPurpose purpose;                  /* requested purpose */
+    uint32_t flags;                        /* QW_PDF_RASTER_DIAG_FLAG_* */
+    size_t annotations_missing_appearance; /* paint but no usable /AP /N */
+    size_t widgets_missing_appearance;     /* Widget subset above */
+    int needs_appearances;                 /* /AcroForm /NeedAppearances */
+} QwPdfRasterDiagnostics;
+
 /* Fills options with the defaults above. */
 QW_API QwStatus qw_pdf_raster_options_init(QwPdfRasterOptions *options);
 
@@ -96,6 +116,23 @@ QW_API QwStatus qw_pdf_raster_thumbnail(const struct QwPdfViewDoc *doc,
 QW_API QwStatus qw_pdf_raster_page(const struct QwPdfViewDoc *doc, size_t index,
                                    const QwPdfRasterOptions *options,
                                    QwPdfRasterImage *out_image);
+
+/*
+ * Rasterizes page `index` for an explicit output purpose. VIEW applies
+ * annotation Hidden/NoView flags and optional-content viewing states; PRINT
+ * applies annotation Hidden/Print flags and optional-content printing states.
+ * Options, default background and pixel budget are the same as
+ * qw_pdf_raster_page(). `out_diagnostics` may be NULL; when present it reports
+ * annotations that should have been painted for the purpose but had no usable
+ * appearance. The historical qw_pdf_raster_page() keeps legacy behaviour.
+ * Output purpose is independent of print authorization: callers check the
+ * effective print permission separately and must not treat a successful
+ * PRINT render as permission to print.
+ */
+QW_API QwStatus qw_pdf_raster_page_for_purpose(
+    const struct QwPdfViewDoc *doc, size_t index, QwPdfPurpose purpose,
+    const QwPdfRasterOptions *options, QwPdfRasterImage *out_image,
+    QwPdfRasterDiagnostics *out_diagnostics);
 
 QW_API void qw_pdf_raster_image_free(QwPdfRasterImage *image);
 

@@ -53,3 +53,19 @@ target_link_libraries(app PRIVATE Quirewise::PdfView)
   可跨线程只读，释放时把占用归还给句柄预算；
 - QwLimits 在打开时固定：max_bytes 限制输入字节数，max_memory 限制
   句柄上未归还的快照总字节数，超限返回 QW_STATUS_ERR_RESOURCE_LIMIT。
+
+## 屏幕与打印用途
+
+`QwPdfPurpose` 区分 `QW_PDF_PURPOSE_VIEW` 与 `QW_PDF_PURPOSE_PRINT`。
+`qw_pdf_view_page_annotations_for_purpose()` 返回每个注释的原始 `/F`、`/AP /N`
+可用性、`/AS` 选中的状态名、`/OC` 用途可见性与绘制决定，并汇总
+`missing_appearance`、`missing_widget_appearance` 与 `/NeedAppearances`；
+`qw_pdf_view_page_forms_for_purpose()`、`qw_pdf_view_page_images_for_purpose()`、
+`qw_pdf_view_oc_visible_in_scope_for_purpose()` 与
+`qw_pdf_view_image_in_scope_for_purpose()` 按用途评估 `/OC`，后者供渲染器解析
+Form 与注释外观作用域内的图像。
+
+历史入口（`qw_pdf_view_page_annotations/forms/images` 与
+`qw_pdf_view_oc_visible_in_scope`、`qw_pdf_view_image_in_scope`）保持原行为：
+注释不按 `/F` 过滤，可选内容只看默认配置 `/D` 的 `/ON`、`/OFF`，不评估 `/AS`
+与 `/Usage`。需要规范屏幕或打印语义的调用端使用显式用途入口。

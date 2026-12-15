@@ -88,6 +88,19 @@ typedef struct QwPdfViewSecurityInfo {
     QwPdfViewSession session;
 } QwPdfViewSecurityInfo;
 
+/*
+ * Output purpose for the purpose-aware snapshots and renderers. VIEW is
+ * normal on-screen reading; PRINT is the page as sent to a printer. The
+ * historical entry points keep their original behaviour: annotations are
+ * painted without /F filtering and optional content follows only the default
+ * configuration's /ON and /OFF arrays. The *_for_purpose entry points apply
+ * annotation /F flags and /AS + /Usage optional-content states.
+ */
+typedef enum QwPdfPurpose {
+    QW_PDF_PURPOSE_VIEW = 0,
+    QW_PDF_PURPOSE_PRINT = 1
+} QwPdfPurpose;
+
 /* A page boundary in default user space (points, before /UserUnit scaling). */
 typedef struct QwPdfViewBox {
     double x0;
@@ -264,6 +277,14 @@ typedef struct QwPdfViewPageForms {
 QW_API QwStatus qw_pdf_view_page_forms(const QwPdfViewDoc *doc, size_t index,
                                        QwPdfViewPageForms *out_forms);
 
+/*
+ * Like qw_pdf_view_page_forms(), with each form's /OC visibility evaluated
+ * for `purpose` (VIEW uses /Usage /View, PRINT uses /Usage /Print).
+ */
+QW_API QwStatus qw_pdf_view_page_forms_for_purpose(
+    const QwPdfViewDoc *doc, size_t index, QwPdfPurpose purpose,
+    QwPdfViewPageForms *out_forms);
+
 /* Releases a form snapshot. Resets the struct; NULL is accepted. */
 QW_API void qw_pdf_view_page_forms_free(QwPdfViewPageForms *forms);
 
@@ -304,6 +325,17 @@ QW_API QwStatus qw_pdf_view_image_in_scope(const QwPdfViewDoc *doc,
                                            const char *image_name,
                                            QwPdfViewImage *out_image);
 
+/*
+ * Like qw_pdf_view_image_in_scope(), evaluating the XObject's /OC entry for
+ * `purpose`. The purpose-aware renderer uses this for images resolved through
+ * a Form XObject or annotation-appearance scope. The historical entry point
+ * keeps its original /ON /OFF visibility rule.
+ */
+QW_API QwStatus qw_pdf_view_image_in_scope_for_purpose(
+    const QwPdfViewDoc *doc, const QwPdfViewScope *scope,
+    const char *image_name, QwPdfPurpose purpose,
+    QwPdfViewImage *out_image);
+
 /* Releases an entry returned by qw_pdf_view_image_in_scope(). */
 QW_API void qw_pdf_view_image_free(QwPdfViewImage *image);
 
@@ -338,6 +370,64 @@ QW_API QwStatus qw_pdf_view_page_annotations(
 /* Releases an annotation snapshot. Resets the struct; NULL is accepted. */
 QW_API void qw_pdf_view_page_annotations_free(
     QwPdfViewPageAnnotations *annotations);
+
+/*
+ * Purpose-aware annotation snapshot. It exposes the raw annotation flags and
+ * the appearance that would be painted for VIEW or PRINT:
+ *
+ *   VIEW  paints an annotation when it is not Hidden and not NoView.
+ *   PRINT paints it when it is not Hidden and its Print flag is set.
+ *
+ * `paint` applies the /OC state for the requested purpose. When `paint` is 1
+ * but no usable /AP /N appearance exists, `missing_appearance` is set and the
+ * snapshot's `missing_appearance` (and `missing_widget_appearance`) counter is
+ * incremented. Callers must not report such a page as complete.
+ * `annotation_index` is the raw index in /Annots and is accepted by
+ * qw_pdf_view_scope_annotation().
+ */
+typedef struct QwPdfViewAnnotationInfo {
+    const char *subtype;          /* malloc-owned, e.g. "Square", "Widget" */
+    QwPdfViewBox rect;            /* /Rect in default user space */
+    int has_appearance;           /* a usable /AP /N stream was resolved */
+    const uint8_t *appearance;    /* borrowed decoded stream, valid until close */
+    size_t appearance_size;
+    QwPdfViewBox appearance_bbox;
+    int has_matrix;
+    QwPdfViewMatrix matrix;
+    int oc_visible;               /* /OC state for the requested purpose */
+    uint32_t flags;               /* raw /F annotation flags */
+    int hidden;                   /* /F Hidden (bit 2) */
+    int printable;                /* /F Print (bit 3) */
+    int no_view;                  /* /F NoView (bit 6) */
+    int is_widget;                /* /Subtype /Widget */
+    int paint;                    /* belongs in a render for the purpose */
+    int missing_appearance;       /* paint && !has_appearance */
+    const char *field_type;       /* /FT, malloc-owned, may be NULL */
+    const char *appearance_state; /* selected /AS state name, may be NULL */
+    size_t annotation_index;      /* raw index into /Annots */
+} QwPdfViewAnnotationInfo;
+
+typedef struct QwPdfViewPageAnnotationInfo {
+    size_t struct_size;           /* sizeof(QwPdfViewPageAnnotationInfo) */
+    QwPdfViewAnnotationInfo *items; /* malloc-owned */
+    size_t count;
+    size_t missing_appearance;    /* paint items without a usable appearance */
+    size_t missing_widget_appearance; /* the Widget subset above */
+    int needs_appearances;        /* catalog /AcroForm /NeedAppearances */
+} QwPdfViewPageAnnotationInfo;
+
+/*
+ * Enumerates /Annots for `purpose`. Unlike qw_pdf_view_page_annotations(),
+ * this returns every valid annotation dictionary with its flags, /OC state
+ * and paint decision. Release with qw_pdf_view_page_annotation_info_free().
+ */
+QW_API QwStatus qw_pdf_view_page_annotations_for_purpose(
+    const QwPdfViewDoc *doc, size_t index, QwPdfPurpose purpose,
+    QwPdfViewPageAnnotationInfo *out_annotations);
+
+/* Releases a purpose-aware annotation snapshot. NULL is accepted. */
+QW_API void qw_pdf_view_page_annotation_info_free(
+    QwPdfViewPageAnnotationInfo *annotations);
 
 /* A shading resource reduced to what the display list can express.
  * v1 understands axial (type 2: x0 y0 x1 y1) and radial (type 3: x0 y0 r0 x1 y1
@@ -643,6 +733,16 @@ QW_API QwStatus qw_pdf_view_oc_visible_in_scope(const QwPdfViewDoc *doc,
                                                 const char *property_name,
                                                 int *out_visible);
 
+/*
+ * Optional-content visibility for a /Properties name for the requested
+ * purpose. VIEW consults the default configuration's /AS /Event /View and
+ * /Usage /View; PRINT consults /AS /Event /Print and /Usage /Print. The
+ * historical qw_pdf_view_oc_visible_in_scope() keeps the /ON /OFF-only rule.
+ */
+QW_API QwStatus qw_pdf_view_oc_visible_in_scope_for_purpose(
+    const QwPdfViewDoc *doc, const QwPdfViewScope *scope,
+    const char *property_name, QwPdfPurpose purpose, int *out_visible);
+
 QW_API QwStatus qw_pdf_view_extgstate_in_scope(
     const QwPdfViewDoc *doc, const QwPdfViewScope *scope, const char *name,
     QwPdfViewExtGState *out_state);
@@ -784,6 +884,11 @@ QW_API void qw_pdf_view_page_text_free(QwPdfViewPageText *text);
  */
 QW_API QwStatus qw_pdf_view_page_images(QwPdfViewDoc *doc, size_t index,
                                         QwPdfViewPageImages *out_images);
+
+/* Like qw_pdf_view_page_images(), with /OC visibility for `purpose`. */
+QW_API QwStatus qw_pdf_view_page_images_for_purpose(
+    QwPdfViewDoc *doc, size_t index, QwPdfPurpose purpose,
+    QwPdfViewPageImages *out_images);
 
 /* Releases an image snapshot. Resets the struct; NULL is accepted. */
 QW_API void qw_pdf_view_page_images_free(QwPdfViewPageImages *images);

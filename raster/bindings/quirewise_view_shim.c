@@ -176,6 +176,75 @@ QWV_API int qwv_raster_page(void *doc, size_t index, double scale,
     return (int)QW_STATUS_OK;
 }
 
+/*
+ * Output-purpose support for qwv_raster_page_for_purpose(). The purpose mask
+ * is a capability probe: bit 0 = VIEW, bit 1 = PRINT. qwv_raster_page() and
+ * ABI 2 are unchanged; old callers keep legacy screen painting, and a caller
+ * that needs PRINT must not fall back to the old symbol.
+ */
+#define QWV_RASTER_PURPOSE_VIEW 0
+#define QWV_RASTER_PURPOSE_PRINT 1
+
+QWV_API unsigned qwv_raster_purpose_mask(void) {
+    return (1u << QWV_RASTER_PURPOSE_VIEW) |
+           (1u << QWV_RASTER_PURPOSE_PRINT);
+}
+
+QWV_API int qwv_raster_page_for_purpose(
+    void *doc, size_t index, double scale, size_t max_pixels, int purpose,
+    unsigned char **out_pixels, int *out_width, int *out_height,
+    size_t *out_bytes, size_t *out_skipped, size_t *out_missing_appearance,
+    size_t *out_missing_widgets, int *out_needs_appearances) {
+    if (doc == NULL || out_pixels == NULL || out_width == NULL ||
+        out_height == NULL || scale <= 0.0 ||
+        (purpose != QWV_RASTER_PURPOSE_VIEW &&
+         purpose != QWV_RASTER_PURPOSE_PRINT)) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    *out_pixels = NULL;
+    *out_width = 0;
+    *out_height = 0;
+    if (out_bytes != NULL) *out_bytes = 0;
+    if (out_skipped != NULL) *out_skipped = 0;
+    if (out_missing_appearance != NULL) *out_missing_appearance = 0;
+    if (out_missing_widgets != NULL) *out_missing_widgets = 0;
+    if (out_needs_appearances != NULL) *out_needs_appearances = 0;
+
+    QwPdfRasterOptions options;
+    QwStatus status = qw_pdf_raster_options_init(&options);
+    if (status != QW_STATUS_OK) return (int)status;
+    options.scale = scale;
+    options.max_pixels = max_pixels;
+    options.background = 0xFFFFFFFFu;
+
+    QwPdfRasterImage image;
+    QwPdfRasterDiagnostics diagnostics;
+    memset(&image, 0, sizeof(image));
+    memset(&diagnostics, 0, sizeof(diagnostics));
+    status = qw_pdf_raster_page_for_purpose(
+        (const QwPdfViewDoc *)doc, index, (QwPdfPurpose)purpose, &options,
+        &image, &diagnostics);
+    if (status != QW_STATUS_OK) {
+        qw_pdf_raster_image_free(&image);
+        return (int)status;
+    }
+    *out_pixels = image.pixels;
+    *out_width = image.width;
+    *out_height = image.height;
+    if (out_bytes != NULL) *out_bytes = image.bytes;
+    if (out_skipped != NULL) *out_skipped = image.ops_skipped;
+    if (out_missing_appearance != NULL) {
+        *out_missing_appearance = diagnostics.annotations_missing_appearance;
+    }
+    if (out_missing_widgets != NULL) {
+        *out_missing_widgets = diagnostics.widgets_missing_appearance;
+    }
+    if (out_needs_appearances != NULL) {
+        *out_needs_appearances = diagnostics.needs_appearances;
+    }
+    return (int)QW_STATUS_OK;
+}
+
 QWV_API void qwv_free_pixels(void *pixels) {
     free(pixels);
 }
