@@ -1,0 +1,212 @@
+{
+  "01-scan-only.pdf": [
+    {
+      "page": 0,
+      "kind": "pure-scan",
+      "has_text": false,
+      "has_visible_text": false,
+      "has_searchable_text": false,
+      "has_transparency": false,
+      "page_text_runs": false,
+      "unknown": false,
+      "note": "Image XObject only; no text operators, no alpha/SMask/Mask/group."
+    }
+  ],
+  "02-hidden-ocr.pdf": [
+    {
+      "page": 0,
+      "kind": "hidden-ocr-invisible",
+      "has_text": true,
+      "has_visible_text": false,
+      "has_searchable_text": true,
+      "has_transparency": false,
+      "page_text_runs": true,
+      "unknown": false,
+      "note": "Image plus OCR text painted with render mode 3 (Tr 3)."
+    },
+    {
+      "page": 1,
+      "kind": "hidden-ocr-clipped",
+      "has_text": true,
+      "has_visible_text": false,
+      "has_searchable_text": true,
+      "has_transparency": false,
+      "page_text_runs": true,
+      "unknown": false,
+      "note": "Text at (200,100) under a 10..30 x 10..30 clip; Tr 0 but clipped away."
+    },
+    {
+      "page": 2,
+      "kind": "hidden-ocr-ocg",
+      "has_text": true,
+      "has_visible_text": false,
+      "has_searchable_text": true,
+      "has_transparency": false,
+      "page_text_runs": true,
+      "unknown": false,
+      "note": "Text inside an OCG listed in /OCProperties /D /OFF."
+    }
+  ],
+  "03-normal-text.pdf": [
+    {
+      "page": 0,
+      "kind": "normal-text",
+      "has_text": true,
+      "has_visible_text": true,
+      "has_searchable_text": true,
+      "has_transparency": false,
+      "page_text_runs": true,
+      "unknown": false,
+      "note": "Helvetica 24pt at (30,100), Tr 0, inside the page and clip."
+    }
+  ],
+  "04-transparent.pdf": [
+    {
+      "page": 0,
+      "kind": "transparent-alpha",
+      "has_text": false,
+      "has_visible_text": false,
+      "has_searchable_text": false,
+      "has_transparency": true,
+      "page_text_runs": false,
+      "unknown": false,
+      "note": "/ExtGState /ca 0.5 used with gs before a filled rectangle."
+    },
+    {
+      "page": 1,
+      "kind": "transparent-image-smask",
+      "has_text": false,
+      "has_visible_text": false,
+      "has_searchable_text": false,
+      "has_transparency": true,
+      "page_text_runs": false,
+      "unknown": false,
+      "note": "Image XObject drawn with /SMask."
+    },
+    {
+      "page": 2,
+      "kind": "transparent-form-group",
+      "has_text": false,
+      "has_visible_text": false,
+      "has_searchable_text": false,
+      "has_transparency": true,
+      "page_text_runs": false,
+      "unknown": false,
+      "note": "Invoked Form XObject with /Group /S /Transparency; no text."
+    },
+    {
+      "page": 3,
+      "kind": "transparent-softmask",
+      "has_text": false,
+      "has_visible_text": false,
+      "has_searchable_text": false,
+      "has_transparency": true,
+      "page_text_runs": false,
+      "unknown": false,
+      "note": "/ExtGState /SMask with a luminosity group form."
+    }
+  ],
+  "05-unknown.pdf": [
+    {
+      "page": 0,
+      "kind": "unknown-content-filter",
+      "has_text": null,
+      "has_visible_text": null,
+      "has_searchable_text": null,
+      "has_transparency": null,
+      "page_text_runs": false,
+      "unknown": true,
+      "reason_bits": [
+        "content_filter"
+      ],
+      "note": "Page /Contents stream uses /DCTDecode, which the parser drops as an unsupported content filter; nothing was decoded."
+    },
+    {
+      "page": 1,
+      "kind": "unknown-form-filter",
+      "has_text": null,
+      "has_visible_text": null,
+      "has_searchable_text": false,
+      "has_transparency": null,
+      "page_text_runs": false,
+      "unknown": true,
+      "reason_bits": [
+        "stream_decode"
+      ],
+      "note": "Page content is readable but invokes a Form whose content cannot be decoded; searchability is still known (extractors do not descend into Form XObjects)."
+    },
+    {
+      "page": 2,
+      "kind": "unknown-missing-resource",
+      "has_text": null,
+      "has_visible_text": null,
+      "has_searchable_text": false,
+      "has_transparency": null,
+      "page_text_runs": false,
+      "unknown": true,
+      "reason_bits": [
+        "resource"
+      ],
+      "note": "Content calls Do with an XObject name that does not resolve."
+    }
+  ],
+  "06-form-annot.pdf": [
+    {
+      "page": 0,
+      "kind": "form-text",
+      "has_text": true,
+      "has_visible_text": true,
+      "has_searchable_text": false,
+      "has_transparency": false,
+      "page_text_runs": false,
+      "unknown": false,
+      "note": "Text lives only inside an invoked Form XObject; the engine text extractor does not descend into forms."
+    },
+    {
+      "page": 1,
+      "kind": "annotation-text",
+      "has_text": true,
+      "has_visible_text": true,
+      "has_searchable_text": false,
+      "has_transparency": false,
+      "page_text_runs": false,
+      "unknown": false,
+      "note": "Text only in an annotation normal appearance; annotations are rendered but not extracted as page text."
+    },
+    {
+      "page": 2,
+      "kind": "annotation-alpha",
+      "has_text": false,
+      "has_visible_text": false,
+      "has_searchable_text": false,
+      "has_transparency": true,
+      "page_text_runs": false,
+      "unknown": false,
+      "note": "Annotation appearance uses /ExtGState /ca 0.4."
+    }
+  ],
+  "07-combined.pdf": [
+    {
+      "page": 0,
+      "kind": "visible-text-with-alpha",
+      "has_text": true,
+      "has_visible_text": true,
+      "has_searchable_text": true,
+      "has_transparency": true,
+      "page_text_runs": true,
+      "unknown": false,
+      "note": "Tr 0 text with /ca 0.6; visible and searchable, transparency present."
+    },
+    {
+      "page": 1,
+      "kind": "form-text-in-transparency-group",
+      "has_text": true,
+      "has_visible_text": true,
+      "has_searchable_text": false,
+      "has_transparency": true,
+      "page_text_runs": false,
+      "unknown": false,
+      "note": "Text in an invoked Form that is a transparency group."
+    }
+  ]
+}

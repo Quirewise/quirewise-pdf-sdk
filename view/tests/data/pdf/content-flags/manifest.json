@@ -1,0 +1,37 @@
+{
+  "01-scan-only.pdf": {
+    "bytes": 2403,
+    "pages": 1,
+    "sha256": "2b3b981c92d2e0b9ad8235035be378228bea8aabc249ff979766a21d91251f1f"
+  },
+  "02-hidden-ocr.pdf": {
+    "bytes": 3357,
+    "pages": 3,
+    "sha256": "ed1c7a5b94a5fbf54c1cb8eff92380c2aa1ee0dea433edd028385b48e25efb8f"
+  },
+  "03-normal-text.pdf": {
+    "bytes": 598,
+    "pages": 1,
+    "sha256": "439730a905a04054ae6dea0eff46f3ecbf5ca1ea0c612f1525615a508d571c18"
+  },
+  "04-transparent.pdf": {
+    "bytes": 5956,
+    "pages": 4,
+    "sha256": "7b617f6b4e21383b5d98c643e5342bffe40dddd7aec38deed2357a92c30eeb4b"
+  },
+  "05-unknown.pdf": {
+    "bytes": 3251,
+    "pages": 3,
+    "sha256": "7afd85bdabdf06575f0d5dce87f26b78c2e7d4c70f8ec431b138c83b4b88a1ea"
+  },
+  "06-form-annot.pdf": {
+    "bytes": 1871,
+    "pages": 3,
+    "sha256": "1e9dc8f6e39dcaf01868af51ec20357ef07669561a15507d44e57568b5cc14b2"
+  },
+  "07-combined.pdf": {
+    "bytes": 1149,
+    "pages": 2,
+    "sha256": "efd468ef7e72f06954e3607620b9105c8b3736cc77cdcf80a80ce1dde83bfa7e"
+  }
+}

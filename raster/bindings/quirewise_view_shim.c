@@ -1107,6 +1107,50 @@ QWV_API int qwv_page_labels(void *doc, QwvPageLabelRange **out_ranges,
     return (int)QW_STATUS_OK;
 }
 
+/*
+ * 页面内容标志（ABI 2 追加导出，旧符号与调用约定不变）。
+ * 各字段为三态：-1 未确定/无法可靠判断，0 无，1 有。调用方必须把 -1
+ * 当作未知，不得当作 false。out_flags->struct_size 由调用方填入
+ * sizeof(QwvPageContentFlags)，只校验下限以便后续追加字段。
+ */
+typedef struct QwvPageContentFlags {
+    size_t struct_size;
+    int has_text;
+    int has_visible_text;
+    int has_searchable_text;
+    int has_transparency;
+    unsigned int unknown_reason;
+} QwvPageContentFlags;
+
+QWV_API int qwv_page_content_flags(void *doc, size_t index,
+                                   QwvPageContentFlags *out_flags) {
+    QwPdfViewPageContentFlags view;
+    QwStatus status;
+
+    if (out_flags == NULL ||
+        out_flags->struct_size < sizeof(QwvPageContentFlags)) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    memset(&view, 0, sizeof(view));
+    status = qw_pdf_view_page_content_flags((const QwPdfViewDoc *)doc, index,
+                                            &view);
+    out_flags->struct_size = sizeof(QwvPageContentFlags);
+    if (status != QW_STATUS_OK) {
+        out_flags->has_text = -1;
+        out_flags->has_visible_text = -1;
+        out_flags->has_searchable_text = -1;
+        out_flags->has_transparency = -1;
+        out_flags->unknown_reason = 0;
+        return (int)status;
+    }
+    out_flags->has_text = view.has_text;
+    out_flags->has_visible_text = view.has_visible_text;
+    out_flags->has_searchable_text = view.has_searchable_text;
+    out_flags->has_transparency = view.has_transparency;
+    out_flags->unknown_reason = view.unknown_reason;
+    return (int)QW_STATUS_OK;
+}
+
 QWV_API int qwv_abi_version(void) {
     return 2;
 }

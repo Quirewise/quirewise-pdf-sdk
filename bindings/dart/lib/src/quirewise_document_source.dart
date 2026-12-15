@@ -137,12 +137,43 @@ class QuirewiseDocumentSource implements DocumentSource {
   }
 
   @override
-  Future<PageInfo> pageInfo(int page) async {
+  Future<PageInfo> pageInfo(int page, {bool detectContent = false}) async {
     _ensureOpen();
     final cached = _pageInfoCache[page];
-    if (cached != null) return cached;
+    // The fast path returns a cached entry unless known content flags are
+    // explicitly requested; a cache that already holds detected flags may be
+    // returned to either caller without scanning again.
+    if (cached != null && (!detectContent || cached.hasTextKnown)) {
+      return cached;
+    }
+    if (cached != null) {
+      // Content flags requested on a cached geometry entry: merge the detected
+      // flags into the cached geometry instead of losing mediaBox/cropBox/label.
+      final detected = _detectPageContent(page);
+      final value = PageInfo(
+        index: cached.index,
+        width: cached.width,
+        height: cached.height,
+        rotation: cached.rotation,
+        mediaBox: cached.mediaBox,
+        cropBox: cached.cropBox,
+        hasCropBox: cached.hasCropBox,
+        userUnit: cached.userUnit,
+        label: cached.label,
+        hasText: detected.hasText,
+        hasTransparency: detected.hasTransparency,
+        hasVisibleText: detected.hasVisibleText,
+        hasSearchableText: detected.hasSearchableText,
+        contentUnknownReason: detected.unknownReason,
+      );
+      _pageInfoCache[page] = value;
+      return value;
+    }
 
     final b = _b;
+    final detected = detectContent
+        ? _detectPageContent(page)
+        : const _DetectedContent.unknown();
     if (b.supportsPageInfoEx) {
       final ex = b.pageInfoEx(_doc, page);
       if (ex != null) {
@@ -162,7 +193,11 @@ class QuirewiseDocumentSource implements DocumentSource {
           hasCropBox: ex.hasCropBox != 0,
           userUnit: ex.userUnit,
           label: await _labelFor(page),
-          hasText: true,
+          hasText: detected.hasText,
+          hasTransparency: detected.hasTransparency,
+          hasVisibleText: detected.hasVisibleText,
+          hasSearchableText: detected.hasSearchableText,
+          contentUnknownReason: detected.unknownReason,
         );
         _pageInfoCache[page] = value;
         return value;
@@ -186,7 +221,11 @@ class QuirewiseDocumentSource implements DocumentSource {
         height: height.value,
         rotation: rotation.value,
         label: label,
-        hasText: true,
+        hasText: detected.hasText,
+        hasTransparency: detected.hasTransparency,
+        hasVisibleText: detected.hasVisibleText,
+        hasSearchableText: detected.hasSearchableText,
+        contentUnknownReason: detected.unknownReason,
       );
       _pageInfoCache[page] = value;
       return value;
@@ -195,6 +234,30 @@ class QuirewiseDocumentSource implements DocumentSource {
       calloc.free(height);
       calloc.free(rotation);
     }
+  }
+
+  /// 内容标志探测；不提取全文、不整页光栅化。旧库缺符号或调用失败时返回
+  /// 全未知，并带上 [pageContentUnknownUnavailable] 原因位。
+  _DetectedContent _detectPageContent(int page) {
+    final b = _b;
+    if (!b.supportsPageContentFlags) {
+      return const _DetectedContent.unknown(
+        unknownReason: pageContentUnknownUnavailable,
+      );
+    }
+    final flags = b.pageContentFlags(_doc, page);
+    if (flags == null) {
+      return const _DetectedContent.unknown(
+        unknownReason: pageContentUnknownUnavailable,
+      );
+    }
+    return _DetectedContent(
+      hasText: _triState(flags.hasText),
+      hasVisibleText: _triState(flags.hasVisibleText),
+      hasSearchableText: _triState(flags.hasSearchableText),
+      hasTransparency: _triState(flags.hasTransparency),
+      unknownReason: flags.unknownReason,
+    );
   }
 
   @override
@@ -838,6 +901,30 @@ PageLabelStyle _mapPageLabelStyle(int value) {
       return PageLabelStyle.decimal;
   }
 }
+/// 内部三态结果；`null` 表示未检测或无法可靠判断。
+class _DetectedContent {
+  const _DetectedContent({
+    this.hasText,
+    this.hasVisibleText,
+    this.hasSearchableText,
+    this.hasTransparency,
+    this.unknownReason = 0,
+  });
+
+  const _DetectedContent.unknown({this.unknownReason = 0})
+    : hasText = null,
+      hasVisibleText = null,
+      hasSearchableText = null,
+      hasTransparency = null;
+
+  final bool? hasText;
+  final bool? hasVisibleText;
+  final bool? hasSearchableText;
+  final bool? hasTransparency;
+  final int unknownReason;
+}
+
+bool? _triState(int value) => value < 0 ? null : value != 0;
 
 /// `QwStatus` → [EngineErrorCode]。映射固定，不可重排。
 EngineErrorCode mapStatus(int status) {

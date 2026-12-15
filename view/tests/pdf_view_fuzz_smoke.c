@@ -62,6 +62,7 @@ static size_t mutate(const unsigned char *seed, size_t seed_size,
 
 static void exercise_page(const QwPdfViewDoc *doc, size_t index) {
     QwPdfViewPageInfo info;
+    QwPdfViewPageContentFlags flags;
     QwPdfViewPageText text;
     QwPdfViewPageImages images;
     QwPdfViewPageAnnotations annotations;
@@ -71,6 +72,10 @@ static void exercise_page(const QwPdfViewDoc *doc, size_t index) {
     memset(&info, 0, sizeof(info));
     info.struct_size = sizeof(info);
     (void)qw_pdf_view_page_info(doc, index, &info);
+
+    memset(&flags, 0, sizeof(flags));
+    flags.struct_size = sizeof(flags);
+    (void)qw_pdf_view_page_content_flags(doc, index, &flags);
 
     memset(&text, 0, sizeof(text));
     text.struct_size = sizeof(text);
@@ -129,8 +134,20 @@ static int exercise(const unsigned char *seed, size_t seed_size,
 
 int main(void) {
     const char *dir = getenv("QW_PDF_VIEW_DATA_DIR");
-    const char *names[] = {"text-lines.pdf", "annot-square.pdf",
-                           "cropbox.pdf"};
+    /*
+     * The content-flags seeds cover text, hidden OCR layers, unknown content
+     * and form/annotation appearances.  04-transparent.pdf is deliberately not
+     * a seed: mutating its /SMask image exposes a pre-existing leak in
+     * qw_pdf_view_image_from_stream()'s error paths (out->mask is not freed
+     * when the sample-size check fails).  That finding is reported separately
+     * to the leak owner instead of being mixed into this card.
+     */
+    const char *names[] = {"text-lines.pdf",
+                           "annot-square.pdf",
+                           "cropbox.pdf",
+                           "content-flags/02-hidden-ocr.pdf",
+                           "content-flags/05-unknown.pdf",
+                           "content-flags/06-form-annot.pdf"};
     char path[1024];
     size_t i;
     int opened = 0;

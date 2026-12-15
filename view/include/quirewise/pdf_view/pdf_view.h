@@ -1150,6 +1150,74 @@ QW_API QwStatus qw_pdf_view_page_content(const QwPdfViewDoc *doc, size_t index,
                                          const uint8_t **out_bytes,
                                          size_t *out_size);
 
+/*
+ * Content flags of page `index`.  Each value is tri-state: -1 = not
+ * determined, 0 = absent, 1 = present.  The call is read-only, allocates no
+ * caller-owned memory and does not rasterise or run the text extractor, so the
+ * geometry fast path (qw_pdf_view_page_info) is not made more expensive.
+ *
+ *   has_text            a text-showing operator (Tj, TJ, ' or ") with a
+ *                       non-empty string occurs in the page content stream,
+ *                       in an invoked Form XObject or tiling pattern, or in a
+ *                       painted annotation appearance.  Optional-content
+ *                       layers hidden by default are still content here.
+ *   has_visible_text    such text is painted (text render mode other than 3
+ *                       and 7, effective paint alpha not zero), is not under a
+ *                       hidden optional-content group, and its approximate
+ *                       box (half an em per character byte) intersects the
+ *                       crop box and current clip.
+ *                       Contrast, exact glyph coverage and overpainting by
+ *                       later opaque content are not analysed.
+ *   has_searchable_text text-showing operators in the page content stream
+ *                       itself, which is the scope qw_pdf_view_page_text()
+ *                       extracts.  Invisible (Tr 3) and clipped text still
+ *                       count; text only inside Form XObjects, tiling patterns
+ *                       or annotation appearances does not.
+ *   has_transparency    a reachable /ExtGState with fill or stroke alpha
+ *                       below 1, a non-Normal blend mode or an /SMask; an
+ *                       image with /SMask, /Mask, /SMaskInData or /ImageMask
+ *                       true; a page or invoked Form XObject /Group
+ *                       /S /Transparency; or an inline image with /IM true
+ *                       or /Mask.
+ *                       Hidden optional-content layers are included: this is
+ *                       a structural property of the reachable content.
+ *
+ * A field is -1 only when no evidence was found and the scan could not
+ * establish absence; `unknown_reason` names the cause with the bits below.
+ * Callers must treat -1 as unknown, never as false.
+ */
+#define QW_PDF_VIEW_CONTENT_UNKNOWN_CONTENT_FILTER (1u << 0)
+#define QW_PDF_VIEW_CONTENT_UNKNOWN_STREAM_DECODE (1u << 1)
+#define QW_PDF_VIEW_CONTENT_UNKNOWN_FORM_DEPTH (1u << 2)
+#define QW_PDF_VIEW_CONTENT_UNKNOWN_FORM_CYCLE (1u << 3)
+#define QW_PDF_VIEW_CONTENT_UNKNOWN_OP_LIMIT (1u << 4)
+#define QW_PDF_VIEW_CONTENT_UNKNOWN_RESOURCE (1u << 5)
+#define QW_PDF_VIEW_CONTENT_UNKNOWN_SYNTAX (1u << 6)
+#define QW_PDF_VIEW_CONTENT_UNKNOWN_PATTERN (1u << 7)
+#define QW_PDF_VIEW_CONTENT_UNKNOWN_ANNOTATION (1u << 8)
+#define QW_PDF_VIEW_CONTENT_UNKNOWN_VISIBILITY (1u << 9)
+#define QW_PDF_VIEW_CONTENT_UNKNOWN_INLINE_IMAGE (1u << 10)
+
+typedef struct QwPdfViewPageContentFlags {
+    size_t struct_size;         /* sizeof(QwPdfViewPageContentFlags) */
+    int has_text;               /* -1 unknown, 0 absent, 1 present */
+    int has_visible_text;
+    int has_searchable_text;
+    int has_transparency;
+    unsigned int unknown_reason; /* QW_PDF_VIEW_CONTENT_UNKNOWN_* bits */
+} QwPdfViewPageContentFlags;
+
+/*
+ * Fills the content flags of page `index`.  Returns QW_STATUS_ERR_SECURITY
+ * while the document is locked, QW_STATUS_ERR_INVALID_ARGUMENT for a NULL
+ * handle or output or an out-of-range page, and QW_STATUS_OK on success (the
+ * tri-state fields may still be -1).  The output struct is zeroed and its
+ * struct_size written before any other work.
+ */
+QW_API QwStatus qw_pdf_view_page_content_flags(
+    const QwPdfViewDoc *doc, size_t index,
+    QwPdfViewPageContentFlags *out_flags);
+
 /* Maps a status to the action an embedder should take (R12). */
 QW_API QwPdfViewAction qw_pdf_view_status_action(QwStatus status);
 

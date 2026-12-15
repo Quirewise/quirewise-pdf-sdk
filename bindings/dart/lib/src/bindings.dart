@@ -179,6 +179,11 @@ final class QuirewiseBindings {
               _RasterCancellableNative,
               _RasterCancellableDart
             >('qwv_raster_page_cancellable')
+          : null,
+      _pageContentFlags = lib.providesSymbol('qwv_page_content_flags')
+          ? lib.lookupFunction<_PageContentFlagsNative, _PageContentFlagsDart>(
+              'qwv_page_content_flags',
+            )
           : null;
 
   final int Function() abiVersion;
@@ -215,6 +220,7 @@ final class QuirewiseBindings {
   final _OpStateDart? _opState;
   final _OpReleaseDart? _opRelease;
   final _RasterCancellableDart? _rasterCancellable;
+  final _PageContentFlagsDart? _pageContentFlags;
 
   static QuirewiseBindings? _cached;
 
@@ -646,6 +652,39 @@ final class QuirewiseBindings {
 
   void pageTextFree(Pointer<QwvTextRun> runs, int count) =>
       _pageTextFree(runs, count);
+
+  /// 旧 ABI 2 动态库没有 `qwv_page_content_flags` 时为 false；内容字段必须
+  /// 保持未知，不得转成 false/true。
+  bool get supportsPageContentFlags => _pageContentFlags != null;
+
+  /// 页面内容标志（三态整数：-1 未知 / 0 无 / 1 有）。缺符号或调用失败时
+  /// 返回 null；调用方不得把 null 当作“无文字/无透明”。
+  ({
+    int hasText,
+    int hasVisibleText,
+    int hasSearchableText,
+    int hasTransparency,
+    int unknownReason,
+  })?
+  pageContentFlags(Pointer<Void> doc, int page) {
+    final fn = _pageContentFlags;
+    if (fn == null) return null;
+    final out = calloc<QwvPageContentFlags>();
+    try {
+      out.ref.structSize = sizeOf<QwvPageContentFlags>();
+      final status = fn(doc, page, out);
+      if (status != 0) return null;
+      return (
+        hasText: out.ref.hasText,
+        hasVisibleText: out.ref.hasVisibleText,
+        hasSearchableText: out.ref.hasSearchableText,
+        hasTransparency: out.ref.hasTransparency,
+        unknownReason: out.ref.unknownReason,
+      );
+    } finally {
+      calloc.free(out);
+    }
+  }
 }
 
 /// 与 `QwvOutlineEntry` 逐字段对应。
@@ -702,7 +741,7 @@ final class QwvTextRun extends Struct {
   external int isImage;
 }
 
-/// 与 QwvSecurityInfo 逐字段对应；新增能力，字段顺序不可变。
+/// 与 `QwvSecurityInfo` 逐字段对应；新增能力，字段顺序不可变。
 final class QwvSecurityInfo extends Struct {
   @Size()
   external int structSize;
@@ -720,11 +759,12 @@ final class QwvSecurityInfo extends Struct {
   external int session;
 }
 
-/// 与 QwvRasterRequest 逐字段对应（struct_size 必须为布局大小）。
+/// 与 `QwvRasterRequest` 逐字段对应（`struct_size` 必须为布局大小）。
 ///
-/// 
-egion_* 是显示空间（旋转裁剪后页面左上原点、y 向下）的显示点坐标；
-/// 区域判定与越界裁剪在原生侧完成。
+/// `region_*` 是显示空间（旋转裁剪后页面左上原点、y 向下）的显示点坐标；
+/// 区域判定与越界裁剪在原生侧完成。`operationId` 为 0 表示无取消；否则来自
+/// `qwv_operation_open()`（U07）。x64 下 `sizeof == 80`：U04 的 72 字节布局
+/// 之后追加 8 字节 operation_id。
 final class QwvRasterRequest extends Struct {
   @Size()
   external int structSize;
@@ -760,11 +800,11 @@ final class QwvRasterRequest extends Struct {
   external int operationId;
 }
 
-/// 与 QwvRasterReport 逐字段对应（struct_size 至少为布局大小）。
+/// 与 `QwvRasterReport` 逐字段对应（`struct_size` 至少为布局大小）。
 ///
-/// 前 9 字段为 U02 布局，尾部为 U03 外观诊断字段；legacy 路径下 coverage
-/// 与 U03 字段按实现填 0。像素缓冲用 qwv_raster_report_free 或
-/// qwv_free_pixels 释放。
+/// 前 9 字段为 U02 布局，尾部为 U03 外观诊断字段；legacy 路径下 `coverage`
+/// 与 U03 字段按实现填 0。像素缓冲用 `qwv_raster_report_free` 或
+/// `qwv_free_pixels` 释放。x64 下 `sizeof == 80`。
 final class QwvRasterReport extends Struct {
   @Size()
   external int structSize;
@@ -823,7 +863,7 @@ typedef RawMetadataInfo = ({
   String? modified,
 });
 
-/// 与 QwvMetadataInfo 逐字段对应（ABI 2 追加能力）。
+/// 与 `QwvMetadataInfo` 逐字段对应（ABI 2 追加能力）。
 final class QwvMetadataInfo extends Struct {
   @Size()
   external int structSize;
@@ -871,7 +911,7 @@ final class QwvMetadataInfo extends Struct {
 
   external Pointer<Utf8> modified;
 }
-}
+
 
 typedef _OpenNative =
     Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Pointer<Void>>);
@@ -1047,6 +1087,11 @@ typedef _RasterCancellableDart =
       Pointer<UintPtr>,
     );
 
+typedef _PageContentFlagsNative =
+    Int32 Function(Pointer<Void>, Size, Pointer<QwvPageContentFlags>);
+typedef _PageContentFlagsDart =
+    int Function(Pointer<Void>, int, Pointer<QwvPageContentFlags>);
+
 /// native 库缺失时抛出；组合根据此回退到 Mock。
 class QuirewiseLibraryMissing implements Exception {
   @override
@@ -1145,6 +1190,30 @@ final class QwvPageLabelRange extends Struct {
   external int startNumber;
 
   external Pointer<Utf8> prefix;
+}
+
+/// 与 `QwvPageContentFlags` 逐字段对应（x64 下 32 字节）。
+///
+/// 字段为三态：-1 未确定/无法可靠判断，0 无，1 有。调用方必须把 -1 当作
+/// 未知，不得当作 false。
+final class QwvPageContentFlags extends Struct {
+  @Size()
+  external int structSize;
+
+  @Int32()
+  external int hasText;
+
+  @Int32()
+  external int hasVisibleText;
+
+  @Int32()
+  external int hasSearchableText;
+
+  @Int32()
+  external int hasTransparency;
+
+  @Uint32()
+  external int unknownReason;
 }
 
 typedef _PageInfoExNative =

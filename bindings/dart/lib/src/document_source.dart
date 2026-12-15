@@ -71,7 +71,25 @@ class EngineException implements Exception {
   String toString() => 'EngineException(${code.name}): $message';
 }
 
-/// 单页几何。
+/// `PageInfo.contentUnknownReason` 位：与 C `QW_PDF_VIEW_CONTENT_UNKNOWN_*`
+/// 一一对应（`qwv_page_content_flags` 的 `unknown_reason`）。
+const int pageContentUnknownContentFilter = 1 << 0;
+const int pageContentUnknownStreamDecode = 1 << 1;
+const int pageContentUnknownFormDepth = 1 << 2;
+const int pageContentUnknownFormCycle = 1 << 3;
+const int pageContentUnknownOpLimit = 1 << 4;
+const int pageContentUnknownResource = 1 << 5;
+const int pageContentUnknownSyntax = 1 << 6;
+const int pageContentUnknownPattern = 1 << 7;
+const int pageContentUnknownAnnotation = 1 << 8;
+const int pageContentUnknownVisibility = 1 << 9;
+const int pageContentUnknownInlineImage = 1 << 10;
+
+/// Dart 侧补充位：旧动态库没有 `qwv_page_content_flags`，或该调用失败。
+/// 此时所有内容字段为 null（未检测），不得当作 false。
+const int pageContentUnknownUnavailable = 1 << 31;
+
+/// 单页几何与内容标志。
 ///
 /// 约定与 Quirewise 视图 ABI 一致：单位 pt，原点在裁剪后页面的左上角，
 /// y 轴向下；[width]/[height] 是**已应用裁剪与旋转**后的显示尺寸。
@@ -86,6 +104,13 @@ class EngineException implements Exception {
 /// 旧版动态库（缺 `qwv_page_info_ex`）只通过旧 `qwv_page_info` 给出
 /// [width]/[height]/[rotation]；[mediaBox]、[cropBox]、[hasCropBox]、
 /// [userUnit]、[label] 为 null（未知），不得按默认值猜测。
+///
+/// 内容字段 [hasText]、[hasTransparency]、[hasVisibleText]、
+/// [hasSearchableText] 为三态：`null` 表示未检测或无法可靠判断，
+/// `true`/`false` 表示已检测到有/无。默认快速读取（`pageInfo(page)`）只读
+/// 几何，内容字段保持 `null`；只有 `pageInfo(page, detectContent: true)`
+/// 才调用原生 `qwv_page_content_flags` 填充它们。未知（`null`）不得当成
+/// “无文字/无透明”或“可搜索”。
 class PageInfo {
   const PageInfo({
     required this.index,
@@ -97,8 +122,11 @@ class PageInfo {
     this.hasCropBox,
     this.userUnit,
     this.label,
-    this.hasText = false,
-    this.hasTransparency = false,
+    this.hasText,
+    this.hasTransparency,
+    this.hasVisibleText,
+    this.hasSearchableText,
+    this.contentUnknownReason = 0,
   });
 
   final int index;
@@ -128,8 +156,34 @@ class PageInfo {
   /// 分开；旧版动态库为 null（未知）。
   final String? label;
 
-  final bool hasText;
-  final bool hasTransparency;
+  /// 页面是否存在文字层（页面内容、被调用的 Form/平铺图案、注释外观中的
+  /// 文本显示操作符）。`null` = 未检测/未知。
+  final bool? hasText;
+
+  /// 页面是否使用透明：ExtGState 的 alpha<1、非 Normal 混合模式或 /SMask，
+  /// 带 /SMask、/Mask、/SMaskInData 或 /ImageMask 的图片，被调用的透明组
+  /// Form，或带掩码的内联图片。隐藏图层也计入（结构性判断）。
+  /// `null` = 未检测/未知。
+  final bool? hasTransparency;
+
+  /// 是否存在可见文字：文本未被渲染模式 3/7、零 alpha、隐藏 OCG 隐藏，
+  /// 且其近似包围盒与裁剪框/当前裁剪区域相交。对比度与覆盖不检测。
+  /// `null` = 未检测/未知。
+  final bool? hasVisibleText;
+
+  /// 是否存在可搜索文字：页面内容流本身（与 `pageText()` 提取范围一致）
+  /// 含文本显示操作符。不可见（Tr 3）或被裁剪的文字仍算可搜索；仅存在于
+  /// Form XObject、平铺图案或注释外观中的文字不算。`null` = 未检测/未知。
+  final bool? hasSearchableText;
+
+  /// 未知原因位（[pageContentUnknownContentFilter] 等）。0 表示没有未知项；
+  /// 即使个别字段已确定，未读区域的原因位仍会保留。
+  final int contentUnknownReason;
+
+  bool get hasTextKnown => hasText != null;
+  bool get hasTransparencyKnown => hasTransparency != null;
+  bool get hasVisibleTextKnown => hasVisibleText != null;
+  bool get hasSearchableTextKnown => hasSearchableText != null;
 
   double get aspectRatio => width / height;
 
@@ -658,7 +712,10 @@ class Raster {
 abstract class DocumentSource {
   Future<DocumentInfo> open(String path, {String? password});
 
-  Future<PageInfo> pageInfo(int page);
+  /// 读取单页信息。默认 `detectContent: false` 走快速几何路径，内容字段
+  /// 保持 `null`；`detectContent: true` 才执行内容标志扫描（不提取全文、
+  /// 不整页光栅化）。旧动态库缺 `qwv_page_content_flags` 时仍返回 `null`。
+  Future<PageInfo> pageInfo(int page, {bool detectContent = false});
 
   /// 查看器偏好（`/ViewerPreferences` 子集）。
   ///
