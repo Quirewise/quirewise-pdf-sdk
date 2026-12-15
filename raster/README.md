@@ -84,12 +84,23 @@ x64 80 字节）；预算不足仍返回 `ERR_RESOURCE_LIMIT` 且无部分输出
 `qwv_raster_page_report()` 作为既有加性入口保留，但新调用端应使用统一 `ex`
 入口获得一次调用的完整信号。
 
-> **两个 purpose 枚举不同，切勿互换**：`qwv_raster_page_for_purpose()`（U03）
-> 与 `qw_pdf_raster_page_for_purpose()` 只接受 `0=VIEW`、`1=PRINT`（即
-> `QwPdfPurpose`）；统一 `qwv_raster_page_ex()` 的 `QwvRasterRequest.purpose`
-> 是 `0=legacy`、`1=VIEW`、`2=PRINT`。`ex` 的 0 走历史绘制路径、不产生
-> U03 缺失外观诊断；`for_purpose` 的 0 是显式 VIEW。旧库缺 `ex` 时不得把
-> legacy 输出冒充 PRINT/VIEW。
+**两个 purpose 数值体系不同，切勿互换**：
+
+| 入口（C / qwv） | 参数 | `0` | `1` | `2` | 其他值 |
+|---|---|---|---|---|---|
+| `qw_pdf_raster_page_for_purpose()`、`qw_pdf_view_page_annotations_for_purpose()` 等（`QwPdfPurpose`） | `purpose` | `VIEW` | `PRINT` | — | 参数错误 |
+| `qwv_raster_page_for_purpose()`（U03） | `purpose` | `VIEW` | `PRINT` | — | `-1` |
+| `qwv_raster_page_ex()` | `QwvRasterRequest.purpose`（`QWV_RASTER_REQUEST_*`） | `legacy` | `VIEW` | `PRINT` | `-1` |
+
+- `for_purpose` 系列的 `0` 是**显式 VIEW**；统一 `ex` 的 `0` 是**历史 legacy
+  绘制**（等价 `qwv_raster_page()`，不产生 U03 缺失外观诊断），`1/2` 才映射到
+  `QwPdfPurpose` 的 `VIEW/PRINT`。因此不能把 `for_purpose` 的 `0` 当成 legacy，
+  也不能把 `ex` 的 `0` 当作 VIEW 传给 `for_purpose`。
+- 推荐新调用端只使用统一 `ex` 入口（`QWV_RASTER_REQUEST_LEGACY/VIEW/PRINT`
+  常量），或只使用 `for_purpose`/`QwPdfPurpose`；不要把两套数字互相传递。
+  Dart 侧只暴露 `RasterPurpose { legacy, view, print }`，数值映射由绑定内部处理。
+- 旧库缺 `ex` 时不得把 legacy 输出冒充 PRINT/VIEW；PRINT 只按用途语义绘制，
+  不检查也不代表打印权限（见下）。
 
 用途与打印授权相互独立：PRINT 只决定“按打印语义绘制什么”，不检查、也不
 代表打印权限。调用端必须先按 U01 的有效权限字段判断是否允许打印（含仅受限
