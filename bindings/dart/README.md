@@ -6,6 +6,8 @@ Open PDF files, inspect pages, read outlines and text, and render RGBA images wi
 
 Download `quirewise.dll` (Windows x64) or `libquirewise.so` (Linux x64) from the [matching native release](https://github.com/Quirewise/quirewise-pdf-sdk/releases/tag/native-v0.2.5). Verify `SHA256SUMS`, then place the library next to your executable or set `QUIREWISE_DLL` to its absolute path. Pin both dependencies to the same `native-v` tag. The Dart package version follows the SDK interface, while native tags identify tested binary builds.
 
+This package is **0.64.0** and targets SDK 0.64.0. `native-v0.2.5` is the latest *published* native tag (SDK 0.63.0); a matching 0.64.0 native release tag is created when the candidate is published. Against an older native build the bindings still load and fall back by capability probing (see [Raster diagnostics](#raster-diagnostics) and [Cancellation](#cancellation)), but the new security, metadata, geometry, page-label, viewer-preference and content queries stay `unknown`/`null`, and region, purpose and cancellation requests raise `unsupported`. Version 0.64.0 contains source-breaking Dart changes; see [MIGRATION-0.64.md](MIGRATION-0.64.md) before upgrading.
+
 ```yaml
 dependencies:
   quirewise_pdf:
@@ -138,7 +140,12 @@ cd bindings/dart
 dart pub get
 dart analyze
 dart test
+dart run example/migration_064.dart "$QUIREWISE_TEST_PDF"
 ```
+
+`example/migration_064.dart` is the runnable 0.63 → 0.64 migration check (nullable
+content flags, `DocumentInfo(security:)`, a custom `DocumentSource`, region
+requests, explicit print and cancellation, and the legacy-library fallback).
 
 ## Raster diagnostics
 

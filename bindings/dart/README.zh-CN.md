@@ -6,6 +6,8 @@
 
 从[对应的原生版本](https://github.com/Quirewise/quirewise-pdf-sdk/releases/tag/native-v0.2.5)下载 Windows x64 的 `quirewise.dll` 或 Linux x64 的 `libquirewise.so`。按 `SHA256SUMS` 核验后放到可执行文件旁，或将 `QUIREWISE_DLL` 设置为绝对路径。Dart 包版本跟随 SDK 接口，使用同一 `native-v` 标签选择经过配套测试的绑定和动态库。
 
+本包为 **0.64.0**，对应 SDK 0.64.0。`native-v0.2.5` 是当前*已发布*的最新原生标签（SDK 0.63.0）；配套的 0.64.0 原生发布标签在候选发布时创建。配旧原生库时绑定仍可加载，并按能力探测回退（见下文“光栅诊断”与“取消”），但新的安全、元数据、几何、页码、查看器偏好与内容查询保持 `unknown`/`null`，区域、用途与取消请求抛 `unsupported`。0.64.0 含 Dart 源级破坏性变更；升级前请阅读 [MIGRATION-0.64.md](MIGRATION-0.64.md)。
+
 ```yaml
 dependencies:
   quirewise_pdf:
@@ -126,7 +128,12 @@ cd bindings/dart
 dart pub get
 dart analyze
 dart test
+dart run example/migration_064.dart "$QUIREWISE_TEST_PDF"
 ```
+
+`example/migration_064.dart` 是可运行的 0.63 → 0.64 迁移检查（可空内容标志、
+`DocumentInfo(security:)`、自定义 `DocumentSource`、区域请求、显式打印与取消、
+旧库回退），详细说明见 [MIGRATION-0.64.md](MIGRATION-0.64.md)。
 
 ## 光栅诊断
 

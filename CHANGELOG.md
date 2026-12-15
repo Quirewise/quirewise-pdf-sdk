@@ -1,6 +1,68 @@
 # Changelog
 
-## Unreleased
+## 0.64.0 - 2026-12-16
+
+本版本把 U01–U09 与 C 泄漏修复带入发行线，并包含 **Dart 源级破坏性变更**。
+C ABI 保持（`qwv` ABI 2、view 33 / render 22 / raster 3），旧 `qwv_*` 符号签名
+与调用约定不变；破坏性变更集中在 Dart 公开 API。完整迁移步骤、前后对照与可运行
+示例见 `bindings/dart/MIGRATION-0.64.md` 与 `bindings/dart/example/migration_064.dart`。
+
+### 破坏性变更与迁移（Dart，0.63 → 0.64）
+
+- **D1 内容标志改为可空三态**：`PageInfo.hasText`、`PageInfo.hasTransparency`
+  由 `bool` 改为 `bool?`；`pageInfo(page)` 默认快速路径不再检测内容（旧实现
+  硬编码 `hasText: true`），内容字段保持 `null`（未知），只有
+  `pageInfo(page, {detectContent: true})` 才调用 `qwv_page_content_flags`。
+  新增 `hasVisibleText`、`hasSearchableText`、`contentUnknownReason` 与
+  `has*Known`。迁移：用 `info.hasText == true`、`info.hasText ?? false` 或
+  `info.hasTextKnown`；**`null` 表示未知，不得当成“无文字/无透明”**；对“可
+  搜索/有透明”的断言请显式 `detectContent: true` 并处理 `null`；旧库缺符号
+  时字段恒为 `null` 且 `contentUnknownReason` 含
+  `pageContentUnknownUnavailable`。
+- **D2 加密事实改为可空**：`DocumentInfo.encrypted` 由 `bool` 字段改为
+  `bool?` getter（由 `security.encryption` 派生）；`DocumentInfo` 构造参数
+  `encrypted` 移除，改用 `security:`。迁移：读 `info.security.printPermission`/
+  `info.security.encryption` 或谨慎使用 `info.encrypted ?? false`；**`null` 是
+  未知，不是未加密**；构造处改为 `DocumentInfo(..., security: ...)`；`lockState`
+  仍可读。
+- **D3 区域请求语义收紧**：`RasterRequest.isFullPage` 由
+  `width <= 0 || height <= 0` 改为 `width == 0 && height == 0`（整页还要求
+  `x == 0 && y == 0`）；新增 `hasRegion`（宽高同时为正）。单边为 0/负值、
+  整页带非零原点、完全越界或零面积一律抛 `EngineException(argument)`，不再
+  把单边请求静默当整页。迁移：整页请求把 `x/y/width/height` 全置 0；区域
+  请求宽高都 > 0。
+- **D4 `DocumentSource` 抽象接口扩展**：新增抽象方法 `viewerPreferences()`、
+  `pageLabels()`；`pageInfo(int, {bool detectContent = false})` 与
+  `rasterize(RasterRequest, {RasterOperation? operation})` 增加可选参数。
+  迁移：自定义实现/Mock 必须实现两个新方法并同步签名，否则编译失败；仅作为
+  调用方的代码源码兼容。旧库上两个新方法返回 `null`（未知），不要用默认值
+  冒充。
+- **D5 `DocumentInfo` 字段**：新增 `security`、`metadata`；`encrypted` 改为
+  getter；`title`/`author` 语义不变（缺失/不可读为 `null`，空串为 `''`），值
+  现在来自打开快照，空串与缺失可由 `metadata.*.state` 区分。
+- **D6 打印需显式指定用途**：默认 `purpose = RasterPurpose.legacy` 保持历史
+  阅读绘制。打印完整性诊断（`missingAppearances`/`missingWidgets`/
+  `needsAppearances`/`completeness`）只有显式 `RasterPurpose.print` 才产生。
+  权限（`security.printPermission`）、用途（`purpose`）与诊断三者独立：先查
+  权限再渲染；`REDUCED_QUALITY` 只能走不超过 150 dpi 的低质量路径且不得输出
+  原文档或全分辨率位图，消费者无法执行时按 `denied` 处理；`unknown` 不得
+  打印；`complete` 只表示本报告覆盖的光栅阶段没有已知缺失，不代表 PDF 全部
+  特性均受支持。
+- **D7 旧库回退语义**：旧库缺统一 `qwv_raster_page_ex` 时区域/用途请求抛
+  `unsupported`；`allowTruncated` 仅 U02 报告入口支持（发行基线抛
+  `unsupported`）；仅有 U07 取消符号的库对整页 legacy 取消回退到
+  `qwv_raster_page_cancellable`，该入口不输出 `truncated`，因此与
+  `allowTruncated: true` 互斥并抛 `unsupported`；无取消符号时
+  `RasterOperation.begin()`/`rasterize(operation:)` 抛 `unsupported`。安全
+  权限、元数据、几何、页码、偏好与内容标志在旧库上保持 `null`/`unknown`，
+  不得转成 `false`/`allowed`。迁移：Dart 与动态库按同一发行配套升级，不要
+  跨版本混用后依赖静默降级。
+- **D8 包版本**：Dart `quirewise_pdf` `0.63.0` → `0.64.0`，SDK 版本轴
+  （`VERSION`/`version.cmake`）同步为 `0.64.0`。按预 1.0 语义化版本，源级
+  破坏性变更递增 minor（0.64.0）；C ABI 未破坏，故不升 major。原生动态库需
+  配套新的 `native-v*` 发布标签；旧标签仍可加载并走旧库回退。
+
+### 新增与修复
 
 - 安全与打印权限（U01）：新增 `qw_pdf_view_security_info()` 与 qwv
   `qwv_security_info()`，独立返回加密事实、解锁状态、会话身份（无/用户/

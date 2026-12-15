@@ -20,7 +20,7 @@ quirewise-pdf  →  view  →  render  →  raster
 - [`view/README.md`](view/README.md)：文档句柄、加密三态与打印权限、元数据、页面几何/逻辑页码/查看器偏好、屏幕与打印用途、U07 协作取消（`qw_pdf_view_op_*`、64 槽/单次、取消后句柄可用、与 `close` 顺序）、U09 页面内容标志（三态/未知/`unknown_reason`）。
 - [`render/README.md`](render/README.md)：内容流 → 版本化显示列表。
 - [`raster/README.md`](raster/README.md)：光栅器、区域/预算/截断、purpose 数值对照表、缩略图、qwv 公共头与镜像清单。
-- Dart 绑定：[`bindings/dart/README.md`](bindings/dart/README.md)（English）、[`bindings/dart/README.zh-CN.md`](bindings/dart/README.zh-CN.md)（简体中文）、[`bindings/dart/RASTER_DIAGNOSTICS.md`](bindings/dart/RASTER_DIAGNOSTICS.md)（光栅完整性、错误映射与旧库回退）。
+- Dart 绑定：[`bindings/dart/README.md`](bindings/dart/README.md)（English）、[`bindings/dart/README.zh-CN.md`](bindings/dart/README.zh-CN.md)（简体中文）、[`bindings/dart/MIGRATION-0.64.md`](bindings/dart/MIGRATION-0.64.md)（0.63 → 0.64 破坏性变更与迁移示例）、[`bindings/dart/RASTER_DIAGNOSTICS.md`](bindings/dart/RASTER_DIAGNOSTICS.md)（光栅完整性、错误映射与旧库回退）。
 - 变更记录：[`CHANGELOG.md`](CHANGELOG.md)；动态库封装与验证脚本见 `native/`。
 
 ## 为什么合并
