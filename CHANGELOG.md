@@ -7,13 +7,16 @@
   所有者）与有效打印权限（未知/允许/仅受限质量/禁止）；Dart
   `DocumentInfo.security`、`DocumentSecurity` 与可空 `encrypted`。加密事实
   不因解锁改变，`UNKNOWN` 不得当允许；`/PrintScaling` 偏好与权限分离。
-  SDK 锁将 `quirewise-pdf` 升到 `13cdb71`（= `2a706b6` 治理拆分 +
-  `a9c150e` 泄漏修复 + `8ec06ff` TeX 空格 + U01 `a238c60` 权限/会话接口；
-  U 兼容无 Type1 变体，发行锁不含 Type1 字形映射）。
+  SDK 锁将 `quirewise-pdf` 升到 `fd95777`（基于 U 兼容 `13cdb71` =
+  `2a706b6` 治理拆分 + `a9c150e` 泄漏修复 + `8ec06ff` TeX 空格 + U01
+  `a238c60` 权限/会话接口，并新增公共读契约 `quirewise/pdf/pdf_model.h`、
+  由 `quirewise/pdf/pdf.h` 统一导出；U 兼容无 Type1 变体，发行锁不含 Type1
+  字形映射）。
 - 光栅诊断（U02）：`qw_pdf_raster_diagnostic_coverage()`、qwv
   `qwv_raster_page_report`/`qwv_raster_report_free`/`qwv_raster_diagnostic_coverage`
   与统一 80 字节 `QwvRasterReport`（九字段前缀 + U03 三字段）；`ops_skipped`
-  覆盖未知操作、编码图像解码失败与文本/字体表越界（含软遮罩组）。Dart
+  覆盖未知操作、编码图像解码失败、没有可用字体程序/字形表的文本 op（未内嵌
+  字体等；每个 TEXT op 计 1，H 缺字诊断）与文本/字体表越界（含软遮罩组）。Dart
   `Raster.{opsSkipped,truncated,completeness,isComplete,diagnostics}`、
   `RasterDiagnostics`（含 `missingAppearances`/`missingWidgets`/
   `needsAppearances`）、`RasterGap.missingAppearance`。
@@ -66,11 +69,20 @@
   （逻辑页码范围，`start_page` 为真实 0 基页序号）。保持 ABI 2 与全部旧
   `qwv_*` 符号；旧库缺符号时原始边界、UserUnit、标签与偏好保持未知。
 - Dart `PageInfo` 增加原始 `mediaBox`/`cropBox`/`hasCropBox`/`userUnit` 与
-  逻辑 `label`，提供 `userRectToDisplay()`/`displayRectToUser()`（旋转与
+ 逻辑 `label`，提供 `userRectToDisplay()`/`displayRectToUser()`（旋转与
   UserUnit 各一次）；`DocumentSource` 增加 `viewerPreferences()` 与
   `pageLabels()`（`PageLabels.labelFor()` 默认十进制 1 基）。打印缩放偏好
-  与有效打印权限独立。新增合成样本 `view/tests/data/pdf/` 及生成器
+ 与有效打印权限独立。新增合成样本 `view/tests/data/pdf/` 及生成器
   `view/tests/generate_geometry_samples.py`。
+- 模块拆分与依赖治理（F/H 合流）：view/render/raster 按职责拆分为颜色、图像、
+  字体、绘制、页面内容、导航、词法/文本/绘制、光栅路径/颜色/绘制/字形等单元，
+  五个历史超限文件均降至 1500 行/96 KiB 以内（新拆单元最大 1304 行 /
+  51,579 B；仓库内最大文件仍为既有的 `view/src/pdf_view_content.c` 1348 行 /
+  50,862 B）；SDK 改由 `quirewise/pdf/pdf.h`（`pdf_model.h`）访问 PDF 对象模型，不再包含
+  `quirewise/pdf/internal/pdf_internal.h`；`pdf_raster` 显式声明
+  `Quirewise::Jbig2`。新增按行为拆出的 `quirewise_pdf_view_resources_test`、
+  `quirewise_pdf_raster_layers_test` 与缺字诊断的
+  `quirewise_pdf_raster_font_test`；既有测试、断言与断言样本全部保留。
 
 ## 0.63.0 - 2026-12-14
 
