@@ -36,8 +36,10 @@
 quirewise-types ← quirewise-core ← quirewise-pdf ← quirewise-pdf-view
 ```
 
-`quirewise-pdf` 的解析器契约以 `quirewise/pdf/internal/pdf_internal.h` 安装；
-该头文件是内部 ABI，不承诺稳定，随解析器一起演进。
+`quirewise-pdf` 的读取契约以公共头 `quirewise/pdf/pdf.h` 安装（含
+`quirewise/pdf/pdf_model.h` 的对象模型、流解码与字形轮廓接口），view 只包含该
+公共头；解析器/写入器内部实现仍保留在 `include/quirewise/pdf/internal/pdf_internal.h`，
+该内部头不承诺稳定，随解析器一起演进。
 
 ## 构建
 

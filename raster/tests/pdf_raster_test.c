@@ -1052,4 +1052,3 @@ int main(void) {
     printf("%s: ok\n", QW_RASTER_TEST_NAME);
     return 0;
 }
-

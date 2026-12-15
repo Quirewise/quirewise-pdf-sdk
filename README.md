@@ -29,8 +29,9 @@ quirewise-pdf  →  view  →  render  →  raster
 - **一份测试与夹具**：`view/render/raster` 各自的测试目录与 golden 基线在同一棵树里；
 - **一次 CI**：跨层改动是一个 PR、一次构建。
 
-`quirewise-pdf`（解析与写出）**不在**本仓库，它有自己的消费者（CLI 转换路径）和
-不稳定的内部 ABI，继续独立维护。
+`quirewise-pdf`（解析与写出）**不在**本仓库，它有自己的消费者（CLI 转换路径）。
+SDK 通过其公共读契约 `quirewise/pdf/pdf.h`（含 `quirewise/pdf/pdf_model.h`）访问
+对象模型与提取接口；解析器/写入器内部 ABI 继续独立维护。
 
 ## 构建
 
