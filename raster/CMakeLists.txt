@@ -71,7 +71,8 @@ endif()
 add_library(quirewise_pdf_raster ${QW_LIBRARY_TYPE}
     src/pdf_raster.c
     src/pdf_raster_diag.c
-    src/pdf_raster_entry.c)
+    src/pdf_raster_entry.c
+    src/pdf_raster_plan.c)
 add_library(Quirewise::PdfRaster ALIAS quirewise_pdf_raster)
 set_target_properties(quirewise_pdf_raster PROPERTIES
     EXPORT_NAME PdfRaster
@@ -195,6 +196,19 @@ if(BUILD_TESTING)
     set_tests_properties(quirewise_pdf_raster_purpose_test PROPERTIES
         ENVIRONMENT
             "QW_PDF_PURPOSE_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/purpose;QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_raster_region_test tests/pdf_raster_region_test.c)
+    target_compile_features(quirewise_pdf_raster_region_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_raster_region_test PRIVATE Quirewise::PdfRaster)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_raster_region_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_raster_region_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_raster_region_test
+        COMMAND quirewise_pdf_raster_region_test)
+    set_tests_properties(quirewise_pdf_raster_region_test PROPERTIES
+        ENVIRONMENT "QW_PDF_RASTER_TMP_DIR=${CMAKE_CURRENT_BINARY_DIR}")
     if(TARGET pdfrasterdump)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
