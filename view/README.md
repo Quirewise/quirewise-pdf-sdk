@@ -79,6 +79,64 @@ Form 与注释外观作用域内的图像。
 `qw_pdf_view_oc_visible_in_scope`、`qw_pdf_view_image_in_scope`）保持原行为：
 注释不按 `/F` 过滤，可选内容只看默认配置 `/D` 的 `/ON`、`/OFF`，不评估 `/AS`
 与 `/Usage`。需要规范屏幕或打印语义的调用端使用显式用途入口。
+
+## 协作取消与单次操作（U07）
+
+长任务（显示列表生成与光栅化）可经单次操作令牌协作取消，取消表由 view 层统一
+管理，render/raster 的 `*_page_op` 入口共用：
+
+- `qw_pdf_view_op_open(&op)` 分配进程内唯一、永不重用的操作标识；操作单次使用
+  （`COMPLETED`/`CANCELLED`/`FAILED` 后不得再次提交，需新开操作）。同时最多
+  跟踪 64 个操作，表满时回收最旧的已完成项；用完调用
+  `qw_pdf_view_op_release(op)` 释放（`0` 成功、`1` 未知、`2` 执行中不可释放）。
+- `qw_pdf_view_op_cancel(op)` 可从任意线程调用且幂等：排队阶段（尚未进入原生
+  调用）立即置 `CANCELLED`；执行中仅置请求标志、状态保持 `RUNNING` 直到调用
+  返回。返回 `0` 已接受、`1` 之前已请求、`2` 已完成（太晚，不会追溯取消已完成
+  结果）、`3` 未知/已释放；`op == QW_PDF_VIEW_OP_NONE` 返回 `-1`。
+- `qw_pdf_view_op_state(op, &state, &status)` 读取状态与最近一次 `QwStatus`；
+  状态为 `QUEUED`/`RUNNING`/`COMPLETED`/`CANCELLED`/`FAILED`。排队中取消后
+  调用在页面工作与像素分配前返回 `QW_STATUS_ERR_CANCELLED`（-12）。
+- `qw_pdf_render_page_op()` 与 `qw_pdf_raster_page_op()` 接受 `QwPdfViewOpId`；
+  观察取消时返回 `QW_STATUS_ERR_CANCELLED`，释放已分配的像素/显示列表缓冲并
+  保持输出清零，不产生部分结果。`QW_PDF_VIEW_OP_NONE` 等价于旧入口。
+- 取消**不关闭也不使句柄失效**：取消后句柄仍可继续翻页、查询与渲染，直到
+  `qw_pdf_view_close()`/`qw_pdf_view_release()`；但调用尚未返回时不得关闭句柄，
+  应等待调用返回后再 `close()`。取消优先级高于锁定与预算检查；若取消请求与
+  渲染完成竞速，以调用返回状态为准（可能仍返回 `OK`/`COMPLETED`）。
+- 取消是错误而非部分结果：`-12` 映射为 `canceled`，不返回部分位图；预取消
+  优先于锁定与预算检查。旧动态库缺少 `qwv_operation_*`/可取消入口时，调用方
+  必须探测能力并报告不支持，不得退化为不可取消的渲染。Dart 层映射与旧库
+  回退见 `bindings/dart/README.md`、`bindings/dart/RASTER_DIAGNOSTICS.md`。
+
+## 页面内容标志（U09）
+
+`qw_pdf_view_page_content_flags()` 只读报告页面的结构性内容事实，返回
+`QwPdfViewPageContentFlags`：`has_text`、`has_visible_text`、
+`has_searchable_text`、`has_transparency` 均为三态（`-1` 未确定、`0` 无、
+`1` 有），`unknown_reason` 给出未知原因位（`QW_PDF_VIEW_CONTENT_UNKNOWN_*`）：
+
+- `has_text`：页面内容流、被调用的 Form XObject/平铺图案或已绘制注释外观中出现
+  非空字符串的文本显示操作符（`Tj`/`TJ`/`'`/`"`）；默认隐藏的可选内容层仍计入。
+- `has_visible_text`：上述文本被实际绘制（文本渲染模式不是 3/7、有效绘制 alpha
+  非零、不在隐藏 OCG 下），且其近似包围盒与裁剪框及当前裁剪区域相交；不分析
+  对比度、精确字形覆盖或被后续不透明内容遮挡。
+- `has_searchable_text`：仅页面自身内容流中的文本显示操作符，范围与
+  `qw_pdf_view_page_text()` 一致（不可见/被裁剪文字仍计入；仅存在于 Form、
+  图案或注释外观中的文字不计入）。
+- `has_transparency`：可达的 `/ExtGState` 填充/描边 alpha<1、非 Normal 混合模式
+  或 `/SMask`；带 `/SMask`/`/Mask`/`/SMaskInData`/`/ImageMask` 的图片；页面或
+  被调用 Form 的 `/Group /S /Transparency`；或带 `/IM true`/`/Mask` 的内联图片。
+  隐藏可选内容层也计入（结构性判断）。
+
+字段为 `-1` 仅当未找到证据且扫描无法确认“不存在”时出现，原因由
+`unknown_reason` 指明；调用方必须把 `-1` 当作未知，**不得**当作 `false`。
+该调用只读、不分配调用方内存、不提取全文也不整页光栅化，不会让几何快速路径
+（`qw_pdf_view_page_info`）变慢。锁定文档返回 `QW_STATUS_ERR_SECURITY`，空句柄/
+空输出/越界页返回 `QW_STATUS_ERR_INVALID_ARGUMENT`；输出结构先清零并写入
+`struct_size`。旧动态库缺少该符号时，调用方保持内容未知，不得转成 false/true。
+Dart 的 `PageInfo` 三态字段、`detectContent` 与未知原因位见
+`bindings/dart/README.md`。
+
 ## 页面几何、逻辑页码与查看器偏好
 
 三种坐标/编号概念保持分开：

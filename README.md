@@ -15,6 +15,14 @@ quirewise-pdf  →  view  →  render  →  raster
 | `render/` | `Quirewise::PdfRender` | 内容流 → 版本化显示列表（路径/文本/图像/渐变/网格/图案/注释外观/透明组/SMask/OCG）；**不产生像素** | `QUIREWISE_PDF_RENDER_ABI_VERSION` + `QW_PDF_DISPLAY_LIST_VERSION` |
 | `raster/` | `Quirewise::PdfRaster` | 显示列表 → RGBA8 位图：扫描转换、混合模式、字形轮廓、图像采样、视口/截断/缩略图；**不解析 PDF** | `QUIREWISE_PDF_RASTER_ABI_VERSION` |
 
+## 文档索引
+
+- [`view/README.md`](view/README.md)：文档句柄、加密三态与打印权限、元数据、页面几何/逻辑页码/查看器偏好、屏幕与打印用途、U07 协作取消（`qw_pdf_view_op_*`、64 槽/单次、取消后句柄可用、与 `close` 顺序）、U09 页面内容标志（三态/未知/`unknown_reason`）。
+- [`render/README.md`](render/README.md)：内容流 → 版本化显示列表。
+- [`raster/README.md`](raster/README.md)：光栅器、区域/预算/截断、purpose 数值对照表、缩略图、qwv 公共头与镜像清单。
+- Dart 绑定：[`bindings/dart/README.md`](bindings/dart/README.md)（English）、[`bindings/dart/README.zh-CN.md`](bindings/dart/README.zh-CN.md)（简体中文）、[`bindings/dart/RASTER_DIAGNOSTICS.md`](bindings/dart/RASTER_DIAGNOSTICS.md)（光栅完整性、错误映射与旧库回退）。
+- 变更记录：[`CHANGELOG.md`](CHANGELOG.md)；动态库封装与验证脚本见 `native/`。
+
 ## 为什么合并
 
 这三个组件原本是三个仓库。四天内它们分别产生了 59 / 42 / 57 个版本、彼此锁步演进
