@@ -74,6 +74,25 @@ find_package(QuirewisePdfRaster CONFIG REQUIRED)
 安装仍然产出三套 CMake 包（`QuirewisePdfView` / `QuirewisePdfRender` /
 `QuirewisePdfRaster`），`find_package` 用法与合并前一致。
 
+## 加密事实、会话与打印权限
+
+`qw_pdf_view_security_info()`（quirewise-pdf-view ABI 33）独立返回：
+
+- `encryption`：未加密或已加密；解锁后仍保持已加密；
+- `lock_state`：已解锁、锁定或最后一个密码被拒绝；
+- `session`：无会话、用户或所有者（空密码只尝试用户槽位）；
+- `print_permission`：未知、允许、仅受限质量或禁止。锁定 / 密码错误 /
+  `/P` 无法解释时为未知，调用方不得把未知当作允许。
+
+`REDUCED_QUALITY` 要求调用方走不超过 150 dpi 的低质量打印路径，且不能把
+原始文档或全分辨率位图直接交给打印机；无法执行该限制时应拒绝打印。
+`/PrintScaling` 属于查看器偏好，与权限位无关，单独通过
+`qw_pdf_view_preferences()` 读取。
+
+动态库 `qwv` 保持 ABI 2。新符号 `qwv_security_info` 按需探测；旧库没有该
+符号时，Dart 绑定把加密事实、打印权限和会话身份保持为未知，而不是当作未加密
+或允许。
+
 ## 版本与发布
 
 - `VERSION` / `version.cmake` 是唯一版本源；三个组件的 `project(... VERSION ...)`

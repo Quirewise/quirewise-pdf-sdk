@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-14",
+  "updated": "2026-12-15",
   "note": "Pinned Quirewise commits for the native build. CI clones exactly these; never builds floating main.",
   "repos": [
     { "name": "quirewise-types", "commit": "7b6f919937db1d7fad2d44682b45c8b86da9f635" },
@@ -13,6 +13,6 @@
     { "name": "quirewise-jp2", "commit": "9dabf6e3cc40415b9402b5a38c0dce2f374d9b69" },
     { "name": "quirewise-jbig2", "commit": "4741700f5d0422ca53f82d875ccda3a3e5b55817" },
     { "name": "quirewise-ccitt", "commit": "f1ad5b60ce73cda6f97f76f5131206e64cf314c0" },
-    { "name": "quirewise-pdf", "commit": "24e601c70388005dce7ce6d6645cffbec01df4eb" }
+    { "name": "quirewise-pdf", "commit": "a238c60a2b94b5a77358a7836a9739e5baf01993" }
   ]
 }

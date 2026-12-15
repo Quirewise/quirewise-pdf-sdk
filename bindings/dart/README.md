@@ -28,6 +28,33 @@ Future<int> pageCount(String path) async {
 }
 ```
 
+`DocumentInfo.security` reports independent encryption facts and the effective
+print permission of the current session:
+
+```dart
+final info = await pdf.open(path, password: password);
+switch (info.security.printPermission) {
+  case DocumentPrintPermission.allowed:
+    // Print normally.
+    break;
+  case DocumentPrintPermission.reducedQuality:
+    // Print only through a low-quality path (at most 150 dpi) that cannot
+    // export the original document or a full-resolution raster.  Refuse to
+    // print if the consumer cannot enforce that limit.
+    break;
+  case DocumentPrintPermission.denied:
+  case DocumentPrintPermission.unknown:
+    // Do not print.  Unknown is not allowed.
+    break;
+}
+```
+
+`info.encrypted` is `true` for an encrypted document even after it is unlocked,
+`false` for an unencrypted one, and `null` when an older native library lacks
+the security query.  The same fallback keeps `printPermission` and `session`
+unknown; it never turns them into "allowed".  `/PrintScaling` is a viewer
+preference and is not part of the permission.
+
 ## Build and verify
 
 From the SDK root on Linux, use Git, CMake 3.21+, Ninja, a C compiler, Python 3.10+ and Dart. The build uses the checked-out SDK and [pinned dependencies](../../native/sources.lock.json). For Windows use clang-cl in an x64 MSVC environment and substitute `dist/quirewise.dll` as shown in [CI](../../.github/workflows/native.yml).
@@ -36,6 +63,7 @@ From the SDK root on Linux, use Git, CMake 3.21+, Ninja, a C compiler, Python 3.
 python native/tools/clone_quirewise.py
 python native/tools/build_native.py
 python native/tools/verify_native.py dist/libquirewise.so --fixture build/smoke.pdf
+python native/tools/verify_security.py dist/libquirewise.so
 export QUIREWISE_DLL="$PWD/dist/libquirewise.so"
 export QUIREWISE_TEST_PDF="$PWD/build/smoke.pdf"
 cd bindings/dart

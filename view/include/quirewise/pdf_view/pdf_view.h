@@ -35,6 +35,59 @@ typedef enum QwPdfViewLockState {
     QW_PDF_VIEW_WRONG_PASSWORD = 2 /* the last unlock attempt was rejected */
 } QwPdfViewLockState;
 
+/* Encryption fact, independent of the current unlock state.  ENCRYPTED stays
+ * ENCRYPTED after a successful unlock.  UNKNOWN is the zero/default value and
+ * is not returned for a valid document; consumers use it when an older native
+ * library cannot report the fact. */
+typedef enum QwPdfViewEncryption {
+    QW_PDF_VIEW_ENCRYPTION_UNKNOWN = 0,
+    QW_PDF_VIEW_ENCRYPTION_NONE = 1,
+    QW_PDF_VIEW_ENCRYPTION_ENCRYPTED = 2
+} QwPdfViewEncryption;
+
+/*
+ * Effective print permission of the current session.
+ *
+ * UNKNOWN must not be treated as ALLOWED.  It is returned while the document
+ * is locked, after a wrong password, when /P is absent or not an integer, or
+ * when the encryption revision is not one the engine understands.
+ *
+ * REDUCED_QUALITY means the Standard security handler allows the user only a
+ * low-quality print (PDF bit 12 clear): render through a lossy path at no more
+ * than 150 dpi and do not give the original document or a full-resolution
+ * raster to the printer.  A consumer that cannot enforce that restriction must
+ * not print; treat REDUCED_QUALITY as DENIED.
+ */
+typedef enum QwPdfViewPrintPermission {
+    QW_PDF_VIEW_PRINT_PERMISSION_UNKNOWN = 0,
+    QW_PDF_VIEW_PRINT_PERMISSION_ALLOWED = 1,
+    QW_PDF_VIEW_PRINT_PERMISSION_REDUCED_QUALITY = 2,
+    QW_PDF_VIEW_PRINT_PERMISSION_DENIED = 3
+} QwPdfViewPrintPermission;
+
+/* Who authenticated the current session.  NONE covers an unencrypted document
+ * and a locked/wrong-password handle.  An empty password is tried only as the
+ * user password; an owner password grants every permission. */
+typedef enum QwPdfViewSession {
+    QW_PDF_VIEW_SESSION_UNKNOWN = 0,
+    QW_PDF_VIEW_SESSION_NONE = 1,
+    QW_PDF_VIEW_SESSION_USER = 2,
+    QW_PDF_VIEW_SESSION_OWNER = 3
+} QwPdfViewSession;
+
+/*
+ * Independent encryption facts of an opened document.  `struct_size` is
+ * sizeof(QwPdfViewSecurityInfo); the other fields are filled by
+ * qw_pdf_view_security_info().
+ */
+typedef struct QwPdfViewSecurityInfo {
+    size_t struct_size;
+    QwPdfViewEncryption encryption;
+    QwPdfViewLockState lock_state;
+    QwPdfViewPrintPermission print_permission;
+    QwPdfViewSession session;
+} QwPdfViewSecurityInfo;
+
 /* A page boundary in default user space (points, before /UserUnit scaling). */
 typedef struct QwPdfViewBox {
     double x0;
@@ -672,10 +725,27 @@ QW_API size_t qw_pdf_view_document_bytes(const QwPdfViewDoc *doc);
 QW_API QwPdfViewLockState qw_pdf_view_lock_state(const QwPdfViewDoc *doc);
 
 /*
+ * Fills the independent encryption fact, current unlock state, effective print
+ * permission and session identity.  A valid handle always reports NONE or
+ * ENCRYPTED and UNLOCKED/LOCKED/WRONG_PASSWORD; other fields may be UNKNOWN.
+ * The call never needs to decrypt and works while the handle is locked.
+ * Returns QW_STATUS_ERR_INVALID_ARGUMENT for a NULL handle or output; the
+ * output (when provided) is then filled with the conservative unknown/locked
+ * values instead of zero-initialized UNLOCKED.  ViewerPreferences such as
+ * PrintScaling are not permission bits and are queried separately with
+ * qw_pdf_view_preferences().
+ */
+QW_API QwStatus qw_pdf_view_security_info(
+    const QwPdfViewDoc *doc, QwPdfViewSecurityInfo *out_info);
+
+/*
  * Reopens the document with `password`. Returns QW_STATUS_OK and leaves the
  * state UNLOCKED when the password is accepted; returns
  * QW_STATUS_ERR_SECURITY and sets WRONG_PASSWORD otherwise. The handle stays
- * usable in both cases.
+ * usable in both cases.  An empty password is tried only as the user password;
+ * an empty owner password is not a separate credential.  A handle that is
+ * already UNLOCKED is left unchanged, including its session identity, so
+ * reopen the document with the owner password to obtain owner permission.
  */
 QW_API QwStatus qw_pdf_view_unlock(QwPdfViewDoc *doc, const char *password,
                                    QwError *error);

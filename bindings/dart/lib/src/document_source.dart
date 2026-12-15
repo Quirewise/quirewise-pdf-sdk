@@ -18,6 +18,44 @@ enum EngineErrorCode {
   internal,
 }
 
+/// Independent document encryption fact.  Unknown is used when the loaded
+/// native library predates the security query; it is not "not encrypted".
+enum DocumentEncryption { unknown, none, encrypted }
+
+/// Current unlock state of the handle.
+enum DocumentLockState { unknown, unlocked, locked, wrongPassword }
+
+/// Effective print permission of the current session.  Unknown must not be
+/// treated as allowed.  ReducedQuality permits only a low-quality print path;
+/// a consumer that cannot enforce that limit must refuse to print.
+enum DocumentPrintPermission { unknown, allowed, reducedQuality, denied }
+
+/// Who authenticated the current session.  None covers an unencrypted
+/// document and a locked or wrong-password handle.
+enum DocumentSession { unknown, none, user, owner }
+
+/// Encryption facts and effective permissions of an opened document.
+class DocumentSecurity {
+  const DocumentSecurity({
+    this.encryption = DocumentEncryption.unknown,
+    this.lockState = DocumentLockState.unknown,
+    this.printPermission = DocumentPrintPermission.unknown,
+    this.session = DocumentSession.unknown,
+  });
+
+  final DocumentEncryption encryption;
+  final DocumentLockState lockState;
+  final DocumentPrintPermission printPermission;
+  final DocumentSession session;
+
+  @override
+  String toString() =>
+      'DocumentSecurity(encryption: ${encryption.name}, '
+      'lockState: ${lockState.name}, '
+      'printPermission: ${printPermission.name}, '
+      'session: ${session.name})';
+}
+
 /// 引擎抛出的唯一异常类型。
 class EngineException implements Exception {
   EngineException(this.code, this.message, {this.page});
@@ -63,7 +101,7 @@ class DocumentInfo {
     required this.pageCount,
     this.title,
     this.author,
-    this.encrypted = false,
+    this.security = const DocumentSecurity(),
     this.repairCount,
   });
 
@@ -71,7 +109,19 @@ class DocumentInfo {
   final int pageCount;
   final String? title;
   final String? author;
-  final bool encrypted;
+
+  /// Independent encryption state, unlock state, print permission and session
+  /// identity.  With an older native library the encryption fact and print
+  /// permission stay unknown while the lock state is still reported.
+  final DocumentSecurity security;
+
+  /// True when the file has an /Encrypt dictionary, false when it does not,
+  /// and null when the loaded native library cannot report the fact.
+  bool? get encrypted => switch (security.encryption) {
+    DocumentEncryption.encrypted => true,
+    DocumentEncryption.none => false,
+    DocumentEncryption.unknown => null,
+  };
 
   /// 打开时实际执行的修复动作数。引擎未提供此信息时为 null。
   final int? repairCount;

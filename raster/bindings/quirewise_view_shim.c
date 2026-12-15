@@ -77,6 +77,43 @@ QWV_API int qwv_lock_state(void *doc) {
     return (int)qw_pdf_view_lock_state((const QwPdfViewDoc *)doc);
 }
 
+/*
+ * Additive capability in ABI 2.  Older libraries do not export this symbol;
+ * consumers must probe it and keep the permission unknown when it is absent.
+ * The struct is versioned by struct_size and fields are never reordered.
+ */
+typedef struct QwvSecurityInfo {
+    size_t struct_size;       /* sizeof(QwvSecurityInfo) on input */
+    int encryption;           /* 0 unknown, 1 none, 2 encrypted */
+    int lock_state;           /* 0 unlocked, 1 locked, 2 wrong password */
+    int print_permission;     /* 0 unknown, 1 allowed, 2 reduced, 3 denied */
+    int session;              /* 0 unknown, 1 none, 2 user, 3 owner */
+} QwvSecurityInfo;
+
+QWV_API int qwv_security_info(void *doc, QwvSecurityInfo *out_info) {
+    if (out_info == NULL ||
+        out_info->struct_size < sizeof(*out_info)) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    out_info->encryption = 0;
+    out_info->lock_state = (int)QW_PDF_VIEW_LOCKED;
+    out_info->print_permission = 0;
+    out_info->session = 0;
+    if (doc == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+
+    QwPdfViewSecurityInfo info;
+    memset(&info, 0, sizeof(info));
+    info.struct_size = sizeof(info);
+    QwStatus status = qw_pdf_view_security_info((const QwPdfViewDoc *)doc,
+                                                &info);
+    if (status != QW_STATUS_OK) return (int)status;
+    out_info->encryption = (int)info.encryption;
+    out_info->lock_state = (int)info.lock_state;
+    out_info->print_permission = (int)info.print_permission;
+    out_info->session = (int)info.session;
+    return (int)QW_STATUS_OK;
+}
+
 QWV_API int qwv_page_count(void *doc, size_t *out_count) {
     if (doc == NULL || out_count == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
     *out_count = qw_pdf_view_page_count((const QwPdfViewDoc *)doc);

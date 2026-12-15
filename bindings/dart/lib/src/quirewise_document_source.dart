@@ -78,10 +78,26 @@ class QuirewiseDocumentSource implements DocumentSource {
         if (countStatus != 0) {
           throw EngineException(mapStatus(countStatus), 'page_count 失败');
         }
+        final nativeSecurity = b.securityInfo(doc);
+        final security = nativeSecurity == null
+            ? DocumentSecurity(
+                encryption: DocumentEncryption.unknown,
+                lockState: _mapLockState(lockState),
+                printPermission: DocumentPrintPermission.unknown,
+                session: DocumentSession.unknown,
+              )
+            : DocumentSecurity(
+                encryption: _mapEncryption(nativeSecurity.encryption),
+                lockState: _mapLockState(nativeSecurity.lockState),
+                printPermission: _mapPrintPermission(
+                  nativeSecurity.printPermission,
+                ),
+                session: _mapSession(nativeSecurity.session),
+              );
         final info = DocumentInfo(
           path: path,
           pageCount: count.value,
-          encrypted: lockState != 0,
+          security: security,
           repairCount: b.repairCount(doc),
         );
         // Transfer ownership only after all opening checks have succeeded.
@@ -286,6 +302,60 @@ class QuirewiseDocumentSource implements DocumentSource {
     if (!_open || _doc == nullptr) {
       throw EngineException(EngineErrorCode.argument, '文档尚未打开');
     }
+  }
+}
+
+/// `QwPdfViewEncryption` → [DocumentEncryption].  Unknown is sticky.
+DocumentEncryption _mapEncryption(int value) {
+  switch (value) {
+    case 1:
+      return DocumentEncryption.none;
+    case 2:
+      return DocumentEncryption.encrypted;
+    default:
+      return DocumentEncryption.unknown;
+  }
+}
+
+/// `QwPdfViewLockState` → [DocumentLockState].
+DocumentLockState _mapLockState(int value) {
+  switch (value) {
+    case 0:
+      return DocumentLockState.unlocked;
+    case 1:
+      return DocumentLockState.locked;
+    case 2:
+      return DocumentLockState.wrongPassword;
+    default:
+      return DocumentLockState.unknown;
+  }
+}
+
+/// `QwPdfViewPrintPermission` → [DocumentPrintPermission].
+DocumentPrintPermission _mapPrintPermission(int value) {
+  switch (value) {
+    case 1:
+      return DocumentPrintPermission.allowed;
+    case 2:
+      return DocumentPrintPermission.reducedQuality;
+    case 3:
+      return DocumentPrintPermission.denied;
+    default:
+      return DocumentPrintPermission.unknown;
+  }
+}
+
+/// `QwPdfViewSession` → [DocumentSession].
+DocumentSession _mapSession(int value) {
+  switch (value) {
+    case 1:
+      return DocumentSession.none;
+    case 2:
+      return DocumentSession.user;
+    case 3:
+      return DocumentSession.owner;
+    default:
+      return DocumentSession.unknown;
   }
 }
 

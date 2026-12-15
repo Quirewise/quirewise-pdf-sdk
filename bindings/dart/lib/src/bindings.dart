@@ -46,6 +46,11 @@ final class QuirewiseBindings {
             Int32 Function(Pointer<Void>),
             int Function(Pointer<Void>)
           >('qwv_lock_state'),
+      _securityInfo = lib.providesSymbol('qwv_security_info')
+          ? lib.lookupFunction<_SecurityInfoNative, _SecurityInfoDart>(
+              'qwv_security_info',
+            )
+          : null,
       _pageCount = lib.lookupFunction<_PageCountNative, _PageCountDart>(
         'qwv_page_count',
       ),
@@ -89,6 +94,7 @@ final class QuirewiseBindings {
   final int Function(Pointer<Void>)? _documentBytes;
   final _UnlockDart _unlock;
   final int Function(Pointer<Void>) _lockState;
+  final _SecurityInfoDart? _securityInfo;
   final _PageCountDart _pageCount;
   final _PageInfoDart _pageInfo;
   final _RasterDart _raster;
@@ -149,6 +155,8 @@ final class QuirewiseBindings {
 
   bool get supportsDocumentBytes => _documentBytes != null;
 
+  bool get supportsSecurityInfo => _securityInfo != null;
+
   int? documentBytes(Pointer<Void> doc) => _documentBytes?.call(doc);
 
   int? repairCount(Pointer<Void> doc) => _repairCount?.call(doc);
@@ -157,6 +165,27 @@ final class QuirewiseBindings {
       _unlock(doc, password);
 
   int lockState(Pointer<Void> doc) => _lockState(doc);
+
+  /// Optional additive symbol.  Returns null on an older ABI 2 library; the
+  /// caller must then keep the encryption fact and print permission unknown.
+  ({int encryption, int lockState, int printPermission, int session})?
+  securityInfo(Pointer<Void> doc) {
+    final function = _securityInfo;
+    if (function == null) return null;
+    final info = calloc<QwvSecurityInfo>();
+    try {
+      info.ref.structSize = sizeOf<QwvSecurityInfo>();
+      if (function(doc, info) != 0) return null;
+      return (
+        encryption: info.ref.encryption,
+        lockState: info.ref.lockState,
+        printPermission: info.ref.printPermission,
+        session: info.ref.session,
+      );
+    } finally {
+      calloc.free(info);
+    }
+  }
 
   int pageCount(Pointer<Void> doc, Pointer<UintPtr> out) =>
       _pageCount(doc, out);
@@ -269,6 +298,24 @@ final class QwvTextRun extends Struct {
   external int isImage;
 }
 
+/// 与 `QwvSecurityInfo` 逐字段对应；新增能力，字段顺序不可变。
+final class QwvSecurityInfo extends Struct {
+  @Size()
+  external int structSize;
+
+  @Int32()
+  external int encryption;
+
+  @Int32()
+  external int lockState;
+
+  @Int32()
+  external int printPermission;
+
+  @Int32()
+  external int session;
+}
+
 typedef _OpenNative =
     Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Pointer<Void>>);
 typedef _OpenDart =
@@ -281,6 +328,11 @@ typedef _OpenWithRepairDart =
 
 typedef _UnlockNative = Int32 Function(Pointer<Void>, Pointer<Utf8>);
 typedef _UnlockDart = int Function(Pointer<Void>, Pointer<Utf8>);
+
+typedef _SecurityInfoNative =
+    Int32 Function(Pointer<Void>, Pointer<QwvSecurityInfo>);
+typedef _SecurityInfoDart =
+    int Function(Pointer<Void>, Pointer<QwvSecurityInfo>);
 
 typedef _PageCountNative = Int32 Function(Pointer<Void>, Pointer<UintPtr>);
 typedef _PageCountDart = int Function(Pointer<Void>, Pointer<UintPtr>);
