@@ -1,5 +1,6 @@
 #include "quirewise/pdf_raster/pdf_raster.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2000,6 +2001,8 @@ QwStatus qw_pdf_raster_page_impl(const QwPdfViewDoc *doc, size_t index,
     QwPdfDisplayList list;
     RasterCtx ctx;
     double scale;
+    double user_unit;
+    double eff_scale;
     size_t max_pixels;
     size_t pixels;
     uint32_t background;
@@ -2041,6 +2044,8 @@ QwStatus qw_pdf_raster_page_impl(const QwPdfViewDoc *doc, size_t index,
         int device_height;
         int truncated = 0;
         int rotation = info.rotation;
+        double dw;
+        double dh;
 
         if (options->has_viewport) {
             rect_x0 = options->viewport_x0;
@@ -2083,19 +2088,40 @@ QwStatus qw_pdf_raster_page_impl(const QwPdfViewDoc *doc, size_t index,
         if (width <= 0.0 || height <= 0.0) {
             return QW_STATUS_ERR_INVALID_ARGUMENT;
         }
-        device_width = (int)ceil(width * scale);
-        device_height = (int)ceil(height * scale);
-        if (device_width <= 0 || device_height <= 0) {
+        /*
+         * /UserUnit scales user units to 72-dpi points. The view reports
+         * display dimensions already multiplied by it, while the viewport
+         * above stays in raw user space, so apply it once here: every device
+         * coordinate is (user - origin) * user_unit * scale.
+         */
+        user_unit = info.user_unit > 0.0 ? info.user_unit : 1.0;
+        eff_scale = scale * user_unit;
+        dw = ceil(width * eff_scale);
+        dh = ceil(height * eff_scale);
+        if (!(dw >= 1.0) || !(dh >= 1.0) || !isfinite(dw) || !isfinite(dh)) {
             return QW_STATUS_ERR_INVALID_ARGUMENT;
+        }
+        if (dw > (double)INT_MAX || dh > (double)INT_MAX) {
+            return QW_STATUS_ERR_RESOURCE_LIMIT;
+        }
+        device_width = (int)dw;
+        device_height = (int)dh;
+        if ((size_t)device_height > SIZE_MAX / (size_t)device_width) {
+            return QW_STATUS_ERR_RESOURCE_LIMIT;
         }
         pixels = (size_t)device_width * (size_t)device_height;
         if (pixels > max_pixels) {
             if (!options->allow_truncated) {
                 return QW_STATUS_ERR_RESOURCE_LIMIT;
             }
+            /* Truncation only drops whole bottom rows. If not even one full
+             * row fits the budget, refuse instead of allocating past it. */
+            if ((size_t)device_width > max_pixels) {
+                return QW_STATUS_ERR_RESOURCE_LIMIT;
+            }
             device_height = (int)(max_pixels / (size_t)device_width);
             if (device_height < 1) {
-                device_height = 1;
+                return QW_STATUS_ERR_RESOURCE_LIMIT;
             }
             pixels = (size_t)device_width * (size_t)device_height;
             truncated = 1;
@@ -2103,7 +2129,7 @@ QwStatus qw_pdf_raster_page_impl(const QwPdfViewDoc *doc, size_t index,
         memset(&ctx, 0, sizeof(ctx));
         ctx.width = device_width;
         ctx.height = device_height;
-        ctx.scale = scale;
+        ctx.scale = eff_scale;
         ctx.x0 = page_x0;
         ctx.y1 = page_y1;
         ctx.pixels = (uint8_t *)malloc(pixels * 4u);

@@ -15,6 +15,7 @@
  * 位图：RGBA 小端、无 padding、原点左上。
  */
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -261,17 +262,53 @@ QWV_API void qwv_free_pixels(void *pixels) {
  *   bit 2 truncation        truncated 为 1 表示像素预算裁掉了行
  *   bit 3 complete_accounting 本构建对上述阶段的缺失计数完整（不含分配失败）
  */
+/*
+ * Unified report for qwv_raster_page_report() and qwv_raster_page_ex().
+ * The first nine fields are the U02 layout; the U03 appearance diagnostics
+ * are appended so one call can carry purpose, skipped operations, truncation
+ * and missing appearances together. x64 sizeof = 80.
+ */
 typedef struct QwvRasterReport {
     size_t struct_size;      /* >= sizeof(QwvRasterReport); future fields append */
-    unsigned char *pixels;   /* malloc-owned，用 qwv_raster_report_free 释放 */
+    unsigned char *pixels;   /* malloc-owned; free with qwv_raster_report_free */
     int width;
     int height;
     size_t bytes;
     size_t ops_applied;
     size_t ops_skipped;
-    int truncated;           /* 1 表示像素预算裁掉了行 */
-    uint32_t coverage;       /* QW_PDF_RASTER_DIAG_* 位掩码 */
+    int truncated;           /* 1 = pixel budget dropped bottom rows */
+    uint32_t coverage;       /* QW_PDF_RASTER_DIAG_* mask */
+    size_t annotations_missing_appearance; /* U03: paint but no usable /AP /N */
+    size_t widgets_missing_appearance;     /* U03: Widget subset above */
+    int needs_appearances;                 /* U03: /AcroForm /NeedAppearances */
 } QwvRasterReport;
+
+/*
+ * Region request for qwv_raster_page_ex(), display space: origin at the
+ * TOP-LEFT of the rotated, cropped page, x right, y down, unit = display
+ * point (= user unit * /UserUnit). The shim inverts /Rotate and /UserUnit
+ * exactly once into the unrotated PDF user-space viewport.
+ *
+ * `purpose`: 0 = legacy (historical painting, identical to qwv_raster_page),
+ * 1 = VIEW, 2 = PRINT (mapped to the U03 purpose-aware C entry). Values 1/2
+ * are never rendered through the legacy path.
+ */
+#define QWV_RASTER_REQUEST_LEGACY 0
+#define QWV_RASTER_REQUEST_VIEW 1
+#define QWV_RASTER_REQUEST_PRINT 2
+
+typedef struct QwvRasterRequest {
+    size_t struct_size;     /* sizeof(QwvRasterRequest) */
+    double scale;           /* device pixels per display point; > 0 */
+    size_t max_pixels;      /* 0 = raster default (4096x4096) */
+    int allow_truncated;    /* 0 or 1 */
+    int purpose;            /* QWV_RASTER_REQUEST_* */
+    int has_region;         /* 0 only together with region_* all zero */
+    double region_x;        /* display points, top-left origin, y down */
+    double region_y;
+    double region_width;
+    double region_height;
+} QwvRasterRequest;
 
 QWV_API unsigned int qwv_raster_diagnostic_coverage(void) {
     return (unsigned int)qw_pdf_raster_diagnostic_coverage();
@@ -322,6 +359,9 @@ QWV_API int qwv_raster_page_report(void *doc, size_t index, double scale,
     out_report->ops_skipped = image.ops_skipped;
     out_report->truncated = image.truncated ? 1 : 0;
     out_report->coverage = qw_pdf_raster_diagnostic_coverage();
+    out_report->annotations_missing_appearance = 0;
+    out_report->widgets_missing_appearance = 0;
+    out_report->needs_appearances = 0;
     return (int)QW_STATUS_OK;
 }
 
@@ -331,6 +371,153 @@ QWV_API void qwv_raster_report_free(QwvRasterReport *report) {
     free(report->pixels);
     memset(report, 0, sizeof(*report));
     report->struct_size = struct_size;
+}
+
+QWV_API int qwv_raster_abi_version(void) {
+    return (int)qw_pdf_raster_abi_version();
+}
+
+static int qwv_display_rect_to_viewport(const QwPdfViewPageInfo *info,
+                                        double x, double y, double width,
+                                        double height,
+                                        QwPdfRasterOptions *options) {
+    const QwPdfViewBox *box = &info->crop_box;
+    double uu = info->user_unit > 0.0 ? info->user_unit : 1.0;
+    double page_w = info->width;
+    double page_h = info->height;
+    double x0, x1, y0, y1, sx0, sx1, sy0, sy1, ux0, uy0, ux1, uy1;
+
+    if (!isfinite(x) || !isfinite(y) || !isfinite(width) ||
+        !isfinite(height) || !(width > 0.0) || !(height > 0.0) ||
+        !(page_w > 0.0) || !(page_h > 0.0)) {
+        return 0;
+    }
+    x0 = x > 0.0 ? x : 0.0;
+    y0 = y > 0.0 ? y : 0.0;
+    x1 = x + width < page_w ? x + width : page_w;
+    y1 = y + height < page_h ? y + height : page_h;
+    if (!(x1 > x0) || !(y1 > y0)) {
+        return 0;
+    }
+    sy0 = (page_h - y1) / uu;
+    sy1 = (page_h - y0) / uu;
+    sx0 = x0 / uu;
+    sx1 = x1 / uu;
+    switch (info->rotation) {
+    case 90:
+        ux0 = box->x1 - sy1; ux1 = box->x1 - sy0;
+        uy0 = box->y0 + sx0; uy1 = box->y0 + sx1;
+        break;
+    case 180:
+        ux0 = box->x1 - sx1; ux1 = box->x1 - sx0;
+        uy0 = box->y1 - sy1; uy1 = box->y1 - sy0;
+        break;
+    case 270:
+        ux0 = box->x0 + sy0; ux1 = box->x0 + sy1;
+        uy0 = box->y1 - sx1; uy1 = box->y1 - sx0;
+        break;
+    case 0:
+        ux0 = box->x0 + sx0; ux1 = box->x0 + sx1;
+        uy0 = box->y0 + sy0; uy1 = box->y0 + sy1;
+        break;
+    default:
+        return 0;
+    }
+    options->has_viewport = 1;
+    options->viewport_x0 = ux0;
+    options->viewport_y0 = uy0;
+    options->viewport_x1 = ux1;
+    options->viewport_y1 = uy1;
+    return 1;
+}
+
+/*
+ * Unified region + budget + purpose renderer. purpose 0 keeps the historical
+ * painting; 1/2 use the U03 purpose-aware entry and fill the appended U03
+ * fields. All outputs are returned in one call; the report owns the pixels
+ * and is released with qwv_raster_report_free().
+ */
+QWV_API int qwv_raster_page_ex(void *doc, size_t index,
+                               const QwvRasterRequest *request,
+                               QwvRasterReport *out_report) {
+    QwPdfViewPageInfo info;
+    QwPdfRasterOptions options;
+    QwPdfRasterImage image;
+    QwPdfRasterDiagnostics diagnostics;
+    QwStatus status;
+
+    if (doc == NULL || request == NULL || out_report == NULL) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    if (request->struct_size != sizeof(*request) ||
+        out_report->struct_size != sizeof(*out_report)) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    memset(out_report, 0, sizeof(*out_report));
+    out_report->struct_size = sizeof(*out_report);
+    if (!isfinite(request->scale) || !(request->scale > 0.0) ||
+        (request->allow_truncated != 0 && request->allow_truncated != 1) ||
+        (request->has_region != 0 && request->has_region != 1) ||
+        (request->purpose != QWV_RASTER_REQUEST_LEGACY &&
+         request->purpose != QWV_RASTER_REQUEST_VIEW &&
+         request->purpose != QWV_RASTER_REQUEST_PRINT)) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    if (request->has_region == 0 &&
+        (request->region_x != 0.0 || request->region_y != 0.0 ||
+         request->region_width != 0.0 || request->region_height != 0.0)) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    status = qw_pdf_raster_options_init(&options);
+    if (status != QW_STATUS_OK) return (int)status;
+    options.scale = request->scale;
+    options.max_pixels = request->max_pixels;
+    options.background = 0xFFFFFFFFu;
+    options.allow_truncated = request->allow_truncated;
+
+    if (request->has_region) {
+        memset(&info, 0, sizeof(info));
+        status = qw_pdf_view_page_info((const QwPdfViewDoc *)doc, index, &info);
+        if (status != QW_STATUS_OK) return (int)status;
+        if (!qwv_display_rect_to_viewport(&info, request->region_x,
+                                          request->region_y,
+                                          request->region_width,
+                                          request->region_height, &options)) {
+            return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+        }
+    }
+
+    memset(&image, 0, sizeof(image));
+    memset(&diagnostics, 0, sizeof(diagnostics));
+    if (request->purpose == QWV_RASTER_REQUEST_LEGACY) {
+        status = qw_pdf_raster_page((const QwPdfViewDoc *)doc, index,
+                                    &options, &image);
+    } else {
+        QwPdfPurpose purpose = request->purpose == QWV_RASTER_REQUEST_PRINT
+                                   ? QW_PDF_PURPOSE_PRINT
+                                   : QW_PDF_PURPOSE_VIEW;
+        status = qw_pdf_raster_page_for_purpose((const QwPdfViewDoc *)doc,
+                                                index, purpose, &options,
+                                                &image, &diagnostics);
+    }
+    if (status != QW_STATUS_OK) {
+        qw_pdf_raster_image_free(&image);
+        return (int)status;
+    }
+    out_report->pixels = image.pixels;
+    out_report->width = image.width;
+    out_report->height = image.height;
+    out_report->bytes = image.bytes;
+    out_report->ops_applied = image.ops_applied;
+    out_report->ops_skipped = image.ops_skipped;
+    out_report->truncated = image.truncated ? 1 : 0;
+    out_report->coverage = qw_pdf_raster_diagnostic_coverage();
+    out_report->annotations_missing_appearance =
+        diagnostics.annotations_missing_appearance;
+    out_report->widgets_missing_appearance =
+        diagnostics.widgets_missing_appearance;
+    out_report->needs_appearances = diagnostics.needs_appearances;
+    return (int)QW_STATUS_OK;
 }
 
 QWV_API void qwv_close(void *doc) {

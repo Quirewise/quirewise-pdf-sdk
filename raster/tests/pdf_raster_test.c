@@ -126,19 +126,138 @@ static char *write_coordinate_pdf(int rotation) {
 }
 
 /*
- * Display space is the rotated CropBox with a lower-left origin and y up; this
- * is the mapping the Engine shim applies for qwv_raster_page_ex(). The raster
- * entry point itself only accepts unrotated user-space viewports.
+ * One-page /UserUnit fixture: CropBox [10 20 110 70] (100x50 user units),
+ * /UserUnit 2, /Rotate = rotation. Display size is 200x100 pt for 0/180 and
+ * 100x200 pt for 90/270. Blocks in user space:
+ *   red (20,30)-(50,60), blue (70,25)-(100,45), black (10,20)-(14,24).
+ */
+static char *write_userunit_pdf(int rotation) {
+    static const char *content =
+        "1 0 0 rg 20 30 30 30 re f\n"
+        "0 0 1 rg 70 25 30 20 re f\n"
+        "0 0 0 rg 10 20 4 4 re f\n";
+    static char path[512];
+    char objects[4][1024];
+    const char *dir = getenv("QW_PDF_RASTER_TMP_DIR");
+    FILE *file;
+    long offsets[4];
+    long xref;
+    size_t i;
+
+    if (dir == NULL) dir = getenv("TEMP");
+    if (dir == NULL) dir = ".";
+    snprintf(path, sizeof(path), "%s/qw-raster-uu-%d.pdf", dir, rotation);
+    snprintf(objects[0], sizeof(objects[0]),
+             "<< /Type /Catalog /Pages 2 0 R >>");
+    snprintf(objects[1], sizeof(objects[1]),
+             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    snprintf(objects[2], sizeof(objects[2]),
+             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 80] "
+             "/CropBox [10 20 110 70] /Rotate %d /UserUnit 2 /Contents 4 0 R "
+             "/Resources << >> >>",
+             rotation);
+    snprintf(objects[3], sizeof(objects[3]),
+             "<< /Length %u >>\nstream\n%s\nendstream",
+             (unsigned)strlen(content), content);
+
+    file = fopen(path, "wb");
+    if (file == NULL) return NULL;
+    fputs("%PDF-1.4\n", file);
+    for (i = 0u; i < 4u; ++i) {
+        offsets[i] = ftell(file);
+        fprintf(file, "%u 0 obj\n%s\nendobj\n", (unsigned)(i + 1u), objects[i]);
+    }
+    xref = ftell(file);
+    fputs("xref\n0 5\n0000000000 65535 f \n", file);
+    for (i = 0u; i < 4u; ++i) {
+        fprintf(file, "%010ld 00000 n \n", offsets[i]);
+    }
+    fprintf(file, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%ld\n%%%%EOF\n",
+            xref);
+    fclose(file);
+    return path;
+}
+
+/*
+ * Band fixture: 120x90 pt page. Display top-down (rotation 0):
+ *   red   x 10..20, y 70..80    green x 10..20, y 40..50
+ *   blue  x 10..20, y 10..20
+ *   black 1 pt rules at y 30..31 and y 60..61 (full width)
+ *   black 1 pt rule at x 40..41 (full height)
+ * At scale 2 the rules are exactly rows 60..61 / 120..121 and cols 80..81.
+ */
+static char *write_band_pdf(void) {
+    static const char *content =
+        "1 0 0 rg 10 10 10 10 re f\n"
+        "0.2 0.7 0.2 rg 10 40 10 10 re f\n"
+        "0 0 1 rg 10 70 10 10 re f\n"
+        "0 0 0 rg 0 59 120 1 re f\n"
+        "0 0 0 rg 0 29 120 1 re f\n"
+        "0 0 0 rg 40 0 1 90 re f\n";
+    static char path[512];
+    char objects[4][1024];
+    const char *dir = getenv("QW_PDF_RASTER_TMP_DIR");
+    FILE *file;
+    long offsets[4];
+    long xref;
+    size_t i;
+
+    if (dir == NULL) dir = getenv("TEMP");
+    if (dir == NULL) dir = ".";
+    snprintf(path, sizeof(path), "%s/qw-raster-band.pdf", dir);
+    snprintf(objects[0], sizeof(objects[0]),
+             "<< /Type /Catalog /Pages 2 0 R >>");
+    snprintf(objects[1], sizeof(objects[1]),
+             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    snprintf(objects[2], sizeof(objects[2]),
+             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 90] "
+             "/CropBox [0 0 120 90] /Rotate 0 /Contents 4 0 R "
+             "/Resources << >> >>");
+    snprintf(objects[3], sizeof(objects[3]),
+             "<< /Length %u >>\nstream\n%s\nendstream",
+             (unsigned)strlen(content), content);
+
+    file = fopen(path, "wb");
+    if (file == NULL) return NULL;
+    fputs("%PDF-1.4\n", file);
+    for (i = 0u; i < 4u; ++i) {
+        offsets[i] = ftell(file);
+        fprintf(file, "%u 0 obj\n%s\nendobj\n", (unsigned)(i + 1u), objects[i]);
+    }
+    xref = ftell(file);
+    fputs("xref\n0 5\n0000000000 65535 f \n", file);
+    for (i = 0u; i < 4u; ++i) {
+        fprintf(file, "%010ld 00000 n \n", offsets[i]);
+    }
+    fprintf(file, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%ld\n%%%%EOF\n",
+            xref);
+    fclose(file);
+    return path;
+}
+
+/*
+ * Helper display space here is the rotated CropBox with a lower-left origin and
+ * y up. The public qwv_raster_page_ex() request instead uses display points
+ * with a top-left origin and y down; the shim inverts that once. This helper
+ * converts the public display rectangle into the unrotated user-space viewport
+ * that qw_pdf_raster_page() itself accepts.
  */
 static void display_rect_to_viewport(const QwPdfViewPageInfo *info, double x0,
                                      double y0, double x1, double y1,
                                      QwPdfRasterOptions *options) {
     const QwPdfViewBox *box = &info->crop_box;
+    const double uu = info->user_unit > 0.0 ? info->user_unit : 1.0;
     double ux0;
     double uy0;
     double ux1;
     double uy1;
 
+    /* The public display rectangle is in display points (user unit * UserUnit);
+     * qw_pdf_raster_page() takes unrotated user units. */
+    x0 /= uu;
+    x1 /= uu;
+    y0 /= uu;
+    y1 /= uu;
     if (info->rotation == 90) {
         ux0 = box->x1 - y1;
         ux1 = box->x1 - y0;
@@ -561,12 +680,28 @@ static void test_viewport_and_truncation(void) {
     options.viewport_y0 = 2.0;
     options.viewport_x1 = 14.0;
     options.viewport_y1 = 6.0;
-    options.max_pixels = 10u;
+    options.max_pixels = 24u;
     options.allow_truncated = 1;
     CHECK(qw_pdf_raster_page(doc, 0u, &options, &image) == QW_STATUS_OK,
           "truncated raster returns an image");
     CHECK(image.truncated == 1, "truncated flag");
-    CHECK(image.width == 12 && image.height == 1, "truncated height");
+    CHECK(image.width == 12 && image.height == 2, "truncated height");
+    CHECK(image.bytes <= 24u * 4u, "truncated image respects the budget");
+    qw_pdf_raster_image_free(&image);
+
+    memset(&image, 0, sizeof(image));
+    qw_pdf_raster_options_init(&options);
+    options.has_viewport = 1;
+    options.viewport_x0 = 2.0;
+    options.viewport_y0 = 2.0;
+    options.viewport_x1 = 14.0;
+    options.viewport_y1 = 6.0;
+    options.max_pixels = 10u; /* less than one 12-pixel row */
+    options.allow_truncated = 1;
+    CHECK(qw_pdf_raster_page(doc, 0u, &options, &image) ==
+              QW_STATUS_ERR_RESOURCE_LIMIT,
+          "truncation never allocates past a sub-row budget");
+    CHECK(image.pixels == NULL, "budget failure allocates no pixels");
     qw_pdf_raster_image_free(&image);
     qw_pdf_view_close(doc);
 }
@@ -2090,22 +2225,381 @@ static void test_region_invariant(void) {
 
             memset(&region, 0, sizeof(region));
             CHECK(render_display_region(doc, &info, 0.0, 0.0, width / 2.0,
-                                        height / 2.0, scale, 100u, 1,
+                                        height / 2.0, scale, 1500u, 1,
                                         &region) == QW_STATUS_OK,
                   "truncated region returns an image");
             CHECK(region.truncated == 1, "region reports truncation");
             CHECK(region.width == (int)(width / 2.0 * scale) &&
                       region.height >= 1,
                   "truncated region keeps its width");
+            CHECK((size_t)region.width * (size_t)region.height <= 1500u,
+                  "truncated region respects its pixel budget");
             CHECK(region_equals_crop(&region, &full, 0, top),
                   "truncated region matches the top of the full page");
             qw_pdf_raster_image_free(&region);
+
+            memset(&region, 0, sizeof(region));
+            CHECK(render_display_region(doc, &info, 0.0, 0.0, width / 2.0,
+                                        height / 2.0, scale, 100u, 1,
+                                        &region) ==
+                      QW_STATUS_ERR_RESOURCE_LIMIT,
+                  "a budget below one row is refused, not overrun");
+            CHECK(region.pixels == NULL,
+                  "sub-row budget failure allocates nothing");
         }
 
         qw_pdf_raster_image_free(&full);
         qw_pdf_view_close(doc);
         remove(path);
     }
+}
+
+/*
+ * /UserUnit must scale the display extent and the region mapping exactly
+ * once: a 100x50 user-unit CropBox with /UserUnit 2 is 200x100 display
+ * points, and every crop of that render keeps the same /UserUnit mapping.
+ */
+static void test_user_unit_regions(void) {
+    static const int rotations[4] = {0, 90, 180, 270};
+    /* Display pixel centres of the red / blue / black block centres at 1x. */
+    static const int red_x[4] = {50, 50, 150, 50};
+    static const int red_y[4] = {50, 50, 50, 150};
+    static const int blue_x[4] = {150, 30, 50, 70};
+    static const int blue_y[4] = {70, 150, 30, 50};
+    static const int black_x[4] = {4, 4, 196, 96};
+    static const int black_y[4] = {96, 4, 4, 196};
+    static const int widths[4] = {200, 100, 200, 100};
+    static const int heights[4] = {100, 200, 100, 200};
+    int i;
+
+    for (i = 0; i < 4; ++i) {
+        const int rotation = rotations[i];
+        char *path = write_userunit_pdf(rotation);
+        QwPdfViewDoc *doc = NULL;
+        QwPdfViewPageInfo info;
+        QwPdfRasterImage one;
+        QwPdfRasterImage twice;
+        QwPdfRasterImage fractional;
+        QwPdfRasterOptions options;
+        int quadrants = 0;
+        int qx;
+        int qy;
+
+        CHECK(path != NULL, "user-unit fixture is written");
+        if (path == NULL) continue;
+        CHECK(qw_pdf_view_open_file(path, NULL, &doc, NULL) == QW_STATUS_OK,
+              "user-unit fixture opens");
+        if (doc == NULL) {
+            remove(path);
+            continue;
+        }
+        memset(&info, 0, sizeof(info));
+        CHECK(qw_pdf_view_page_info(doc, 0u, &info) == QW_STATUS_OK,
+              "user-unit page info");
+        CHECK(info.user_unit == 2.0, "UserUnit is reported");
+        CHECK(info.rotation == rotation, "user-unit rotation normalized");
+        CHECK(info.width == (double)widths[i] &&
+                  info.height == (double)heights[i],
+              "display extent includes UserUnit once");
+
+        /* 1x full page: 200x100 (0/180) or 100x200 (90/270). */
+        memset(&one, 0, sizeof(one));
+        qw_pdf_raster_options_init(&options);
+        CHECK(qw_pdf_raster_page(doc, 0u, &options, &one) == QW_STATUS_OK,
+              "user-unit page rasterizes at 1x");
+        CHECK(one.width == widths[i] && one.height == heights[i],
+              "1x raster extent includes UserUnit");
+        CHECK(pixel_at(&one, red_x[i], red_y[i])[0] > 200 &&
+                  pixel_at(&one, red_x[i], red_y[i])[1] < 60,
+              "red block maps to the display position");
+        CHECK(pixel_at(&one, blue_x[i], blue_y[i])[2] > 200 &&
+                  pixel_at(&one, blue_x[i], blue_y[i])[0] < 60,
+              "blue block maps to the display position");
+        CHECK(pixel_at(&one, black_x[i], black_y[i])[0] < 40 &&
+                  pixel_at(&one, black_x[i], black_y[i])[1] < 40 &&
+                  pixel_at(&one, black_x[i], black_y[i])[2] < 40,
+              "black block maps to the display position");
+
+        /* 2x full page and four display quadrants must match exactly. */
+        memset(&twice, 0, sizeof(twice));
+        qw_pdf_raster_options_init(&options);
+        options.scale = 2.0;
+        CHECK(qw_pdf_raster_page(doc, 0u, &options, &twice) == QW_STATUS_OK,
+              "user-unit page rasterizes at 2x");
+        CHECK(twice.width == widths[i] * 2 && twice.height == heights[i] * 2,
+              "2x raster extent includes UserUnit");
+        CHECK(pixel_at(&twice, red_x[i] * 2, red_y[i] * 2)[0] > 200,
+              "red block maps at 2x");
+        for (qy = 0; qy < 2; ++qy) {
+            for (qx = 0; qx < 2; ++qx) {
+                QwPdfRasterImage region;
+                double rw = (double)widths[i] / 2.0;
+                double rh = (double)heights[i] / 2.0;
+                int left = (int)(qx * rw * 2.0);
+                int top = (int)(((double)heights[i] - qy * rh - rh) * 2.0);
+
+                memset(&region, 0, sizeof(region));
+                CHECK(render_display_region(doc, &info, qx * rw, qy * rh, rw,
+                                            rh, 2.0, 0u, 0, &region) ==
+                          QW_STATUS_OK,
+                      "user-unit quadrant rasterizes");
+                CHECK(region.width == (int)(rw * 2.0) &&
+                          region.height == (int)(rh * 2.0),
+                      "user-unit quadrant extent");
+                CHECK(region_equals_crop(&region, &twice, left, top),
+                      "user-unit quadrant equals the full-page crop");
+                if (region.pixels != NULL) ++quadrants;
+                qw_pdf_raster_image_free(&region);
+            }
+        }
+        CHECK(quadrants == 4, "four user-unit quadrants tile the page");
+
+        /* Fractional scale must keep UserUnit in the same crop position. */
+        memset(&fractional, 0, sizeof(fractional));
+        qw_pdf_raster_options_init(&options);
+        options.scale = 1.5;
+        CHECK(qw_pdf_raster_page(doc, 0u, &options, &fractional) ==
+                  QW_STATUS_OK,
+              "user-unit page rasterizes at 1.5x");
+        {
+            QwPdfRasterImage region;
+            double rw = (double)widths[i] / 2.0;
+            double rh = (double)heights[i] / 2.0;
+            int top = (int)(((double)heights[i] - rh) * 1.5);
+
+            memset(&region, 0, sizeof(region));
+            CHECK(render_display_region(doc, &info, 0.0, 0.0, rw, rh, 1.5,
+                                        0u, 0, &region) == QW_STATUS_OK,
+                  "user-unit fractional region rasterizes");
+            CHECK(region.width == (int)ceil(rw * 1.5) &&
+                      region.height == (int)ceil(rh * 1.5),
+                  "user-unit fractional region extent");
+            CHECK(region_equals_crop(&region, &fractional, 0, top),
+                  "user-unit fractional region equals the full-page crop");
+            qw_pdf_raster_image_free(&region);
+        }
+
+        qw_pdf_raster_image_free(&fractional);
+        qw_pdf_raster_image_free(&twice);
+        qw_pdf_raster_image_free(&one);
+        qw_pdf_view_close(doc);
+        remove(path);
+    }
+}
+
+/*
+ * Stitch vertical bands [xs[i], starts[i] .. starts[i]+heights[i]) in
+ * top-down display points and compare the concatenation byte-for-byte with the
+ * full-page render. Returns 1 only when every band was full width, the rows are
+ * contiguous, cover the full height, and the assembled pixels equal the
+ * reference.
+ */
+static int stitch_bands(QwPdfViewDoc *doc, const QwPdfViewPageInfo *info,
+                        const double *xs, const double *starts,
+                        const double *heights, size_t count, double scale,
+                        const QwPdfRasterImage *full, int *out_rows) {
+    uint8_t *assembled;
+    int row = 0;
+    size_t i;
+    int ok = 1;
+
+    assembled = (uint8_t *)malloc(full->bytes);
+    if (assembled == NULL) return 0;
+    memset(assembled, 0, full->bytes);
+    for (i = 0u; ok && i < count; ++i) {
+        QwPdfRasterImage region;
+        QwStatus status;
+        double y_up = info->height - (starts[i] + heights[i]);
+
+        memset(&region, 0, sizeof(region));
+        status = render_display_region(doc, info, xs[i], y_up,
+                                       info->width, heights[i], scale, 0u, 0,
+                                       &region);
+        if (status != QW_STATUS_OK || region.pixels == NULL ||
+            region.width != full->width ||
+            row + region.height > full->height) {
+            ok = 0;
+        } else {
+            memcpy(assembled + (size_t)row * (size_t)full->width * 4u,
+                   region.pixels, region.bytes);
+            row += region.height;
+        }
+        qw_pdf_raster_image_free(&region);
+    }
+    if (out_rows != NULL) *out_rows = row;
+    if (ok && (row != full->height ||
+               memcmp(assembled, full->pixels, full->bytes) != 0)) {
+        ok = 0;
+    }
+    free(assembled);
+    return ok;
+}
+
+/*
+ * Band stitching with thin rules exactly on the band boundaries. Also covers
+ * 1-pixel top/bottom/left/right bands, uneven bands and a fractional scale.
+ */
+static void test_band_stitching(void) {
+    char *path = write_band_pdf();
+    QwPdfViewDoc *doc = NULL;
+    QwPdfViewPageInfo info;
+    QwPdfRasterOptions options;
+    QwPdfRasterImage full;
+    QwPdfRasterImage scaled;
+    int rows = 0;
+
+    CHECK(path != NULL, "band fixture is written");
+    if (path == NULL) return;
+    CHECK(qw_pdf_view_open_file(path, NULL, &doc, NULL) == QW_STATUS_OK,
+          "band fixture opens");
+    if (doc == NULL) {
+        remove(path);
+        return;
+    }
+    memset(&info, 0, sizeof(info));
+    CHECK(qw_pdf_view_page_info(doc, 0u, &info) == QW_STATUS_OK,
+          "band page info");
+    CHECK(info.width == 120.0 && info.height == 90.0, "band display extent");
+
+    memset(&full, 0, sizeof(full));
+    qw_pdf_raster_options_init(&options);
+    options.scale = 2.0;
+    CHECK(qw_pdf_raster_page(doc, 0u, &options, &full) == QW_STATUS_OK,
+          "band page rasterizes at 2x");
+    CHECK(full.width == 240 && full.height == 180, "band page 2x extent");
+    /* Blocks: red rows 140..160, green 80..100, blue 20..40. */
+    CHECK(pixel_at(&full, 30, 150)[0] > 200 &&
+              pixel_at(&full, 30, 150)[1] < 60,
+          "band red block lands at its 2x position");
+    CHECK(pixel_at(&full, 30, 90)[1] > 150 &&
+              pixel_at(&full, 30, 90)[0] < 100,
+          "band green block lands at its 2x position");
+    CHECK(pixel_at(&full, 30, 30)[2] > 200 &&
+              pixel_at(&full, 30, 30)[0] < 60,
+          "band blue block lands at its 2x position");
+    /* Rule y=30..31 pt -> rows 60..61; y=60..61 pt -> rows 120..121. */
+    CHECK(pixel_at(&full, 10, 59)[0] > 200, "row above the first rule is white");
+    CHECK(pixel_at(&full, 10, 60)[0] < 40 &&
+              pixel_at(&full, 10, 61)[0] < 40,
+          "first rule covers rows 60..61");
+    CHECK(pixel_at(&full, 10, 62)[0] > 200, "row below the first rule is white");
+    CHECK(pixel_at(&full, 10, 119)[0] > 200,
+          "row above the second rule is white");
+    CHECK(pixel_at(&full, 10, 120)[0] < 40 &&
+              pixel_at(&full, 10, 121)[0] < 40,
+          "second rule covers rows 120..121");
+    CHECK(pixel_at(&full, 10, 122)[0] > 200,
+          "row below the second rule is white");
+    /* Vertical rule x=40..41 pt -> cols 80..81 over the full height. */
+    CHECK(pixel_at(&full, 79, 5)[0] > 200, "col before vertical rule is white");
+    CHECK(pixel_at(&full, 80, 5)[0] < 40 &&
+              pixel_at(&full, 81, 5)[0] < 40,
+          "vertical rule covers cols 80..81");
+    CHECK(pixel_at(&full, 82, 5)[0] > 200, "col after vertical rule is white");
+
+    {
+        const double xs3[3] = {0.0, 0.0, 0.0};
+        const double starts3[3] = {0.0, 30.0, 60.0};
+        const double heights3[3] = {30.0, 30.0, 30.0};
+        CHECK(stitch_bands(doc, &info, xs3, starts3, heights3, 3u, 2.0,
+                           &full, &rows) == 1,
+              "three bands stitch to the full page");
+        CHECK(rows == 180, "three bands cover every row exactly once");
+    }
+    {
+        /* Boundaries at 30, 36 and 60 pt; the 30..36 band is 12 rows. */
+        const double xs4[4] = {0.0, 0.0, 0.0, 0.0};
+        const double starts4[4] = {0.0, 30.0, 36.0, 60.0};
+        const double heights4[4] = {30.0, 6.0, 24.0, 30.0};
+        CHECK(stitch_bands(doc, &info, xs4, starts4, heights4, 4u, 2.0,
+                           &full, &rows) == 1,
+              "uneven bands stitch to the full page");
+        CHECK(rows == 180, "uneven bands cover every row exactly once");
+    }
+    {
+        /* 1-row top band followed by a band starting on the rule boundary. */
+        const double xs4[4] = {0.0, 0.0, 0.0, 0.0};
+        const double starts4[4] = {0.0, 0.5, 30.0, 60.0};
+        const double heights4[4] = {0.5, 29.5, 30.0, 30.0};
+        CHECK(stitch_bands(doc, &info, xs4, starts4, heights4, 4u, 2.0,
+                           &full, &rows) == 1,
+              "one-row leading band stitches to the full page");
+        CHECK(rows == 180, "one-row leading band keeps the row count");
+    }
+    {
+        /* A single-row bottom band and single-column left/right bands. */
+        QwPdfRasterImage edge;
+
+        memset(&edge, 0, sizeof(edge));
+        CHECK(render_display_region(doc, &info, 0.0, 89.5, 120.0, 0.5, 2.0,
+                                    0u, 0, &edge) == QW_STATUS_OK,
+              "one-row bottom band rasterizes");
+        CHECK(edge.width == 240 && edge.height == 1,
+              "one-row bottom band is 240x1");
+        CHECK(region_equals_crop(&edge, &full, 0, 179),
+              "bottom row equals the last full-page row");
+        qw_pdf_raster_image_free(&edge);
+
+        memset(&edge, 0, sizeof(edge));
+        CHECK(render_display_region(doc, &info, 0.0, 0.0, 0.5, 90.0, 2.0,
+                                    0u, 0, &edge) == QW_STATUS_OK,
+              "one-column left band rasterizes");
+        CHECK(edge.width == 1 && edge.height == 180,
+              "one-column left band is 1x180");
+        CHECK(region_equals_crop(&edge, &full, 0, 0),
+              "left column equals the first full-page column");
+        qw_pdf_raster_image_free(&edge);
+
+        memset(&edge, 0, sizeof(edge));
+        CHECK(render_display_region(doc, &info, 119.5, 0.0, 0.5, 90.0, 2.0,
+                                    0u, 0, &edge) == QW_STATUS_OK,
+              "one-column right band rasterizes");
+        CHECK(edge.width == 1 && edge.height == 180,
+              "one-column right band is 1x180");
+        CHECK(region_equals_crop(&edge, &full, 239, 0),
+              "right column equals the last full-page column");
+        qw_pdf_raster_image_free(&edge);
+    }
+    {
+        /* Fractional 1.5x scale: boundaries at 30/60 pt are rows 45/90. */
+        const double xs3[3] = {0.0, 0.0, 0.0};
+        const double starts3[3] = {0.0, 30.0, 60.0};
+        const double heights3[3] = {30.0, 30.0, 30.0};
+
+        memset(&scaled, 0, sizeof(scaled));
+        qw_pdf_raster_options_init(&options);
+        options.scale = 1.5;
+        CHECK(qw_pdf_raster_page(doc, 0u, &options, &scaled) == QW_STATUS_OK,
+              "band page rasterizes at 1.5x");
+        CHECK(scaled.width == 180 && scaled.height == 135,
+              "band page 1.5x extent");
+        CHECK(stitch_bands(doc, &info, xs3, starts3, heights3, 3u, 1.5,
+                           &scaled, &rows) == 1,
+              "fractional-scale bands stitch to the full page");
+        CHECK(rows == 135, "fractional-scale bands cover every row once");
+        qw_pdf_raster_image_free(&scaled);
+    }
+    {
+        /* Zero-height viewport is an argument error, not an empty image. */
+        QwPdfRasterImage empty;
+        QwPdfRasterOptions zero;
+
+        memset(&empty, 0, sizeof(empty));
+        qw_pdf_raster_options_init(&zero);
+        zero.has_viewport = 1;
+        zero.viewport_x0 = 10.0;
+        zero.viewport_y0 = 10.0;
+        zero.viewport_x1 = 10.0;
+        zero.viewport_y1 = 20.0;
+        CHECK(qw_pdf_raster_page(doc, 0u, &zero, &empty) ==
+                  QW_STATUS_ERR_INVALID_ARGUMENT,
+              "zero-width viewport is rejected");
+        CHECK(empty.pixels == NULL, "rejected viewport allocates nothing");
+    }
+
+    qw_pdf_raster_image_free(&full);
+    qw_pdf_view_close(doc);
+    remove(path);
 }
 
 /*
@@ -2183,6 +2677,8 @@ int main(void) {
     test_stroke();
     test_viewport_and_truncation();
     test_region_invariant();
+    test_user_unit_regions();
+    test_band_stitching();
     test_render_memory();
     test_alpha();
     test_blend_mode();

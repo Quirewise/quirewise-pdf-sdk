@@ -80,6 +80,16 @@ final class QuirewiseBindings {
               'qwv_raster_diagnostic_coverage',
             )
           : null,
+      _rasterPageEx = lib.providesSymbol('qwv_raster_page_ex')
+          ? lib.lookupFunction<_RasterPageExNative, _RasterPageExDart>(
+              'qwv_raster_page_ex',
+            )
+          : null,
+      _rasterAbiVersion = lib.providesSymbol('qwv_raster_abi_version')
+          ? lib.lookupFunction<Int32 Function(), int Function()>(
+              'qwv_raster_abi_version',
+            )
+          : null,
       _freePixels = lib
           .lookupFunction<
             Void Function(Pointer<Uint8>),
@@ -121,6 +131,8 @@ final class QuirewiseBindings {
   final _RasterReportDart? _rasterReport;
   final void Function(Pointer<QwvRasterReport>)? _rasterReportFree;
   final int Function()? _rasterCoverage;
+  final _RasterPageExDart? _rasterPageEx;
+  final int Function()? _rasterAbiVersion;
   final void Function(Pointer<Uint8>) _freePixels;
   final void Function(Pointer<Void>) _close;
   final _OutlineDart _outline;
@@ -269,6 +281,21 @@ final class QuirewiseBindings {
   void rasterReportFree(Pointer<QwvRasterReport> report) =>
       _rasterReportFree!(report);
 
+  /// 区域/预算扩展入口。旧 ABI 2 动态库缺少该符号。
+  ///
+  /// 只有同时导出 `qwv_raster_page_ex` 才支持区域请求；`qwv_raster_abi_version`
+  /// 是附加的能力探测（当前栅格 ABI 3）。旧库必须走整页回退，禁止把整页当局部。
+  bool get supportsRasterRegion => _rasterPageEx != null;
+
+  int? get rasterAbiVersion => _rasterAbiVersion?.call();
+
+  int rasterPageEx(
+    Pointer<Void> doc,
+    int page,
+    Pointer<QwvRasterRequest> request,
+    Pointer<QwvRasterReport> report,
+  ) => _rasterPageEx!(doc, page, request, report);
+
   void freePixels(Pointer<Uint8> pixels) => _freePixels(pixels);
 
   void close(Pointer<Void> doc) => _close(doc);
@@ -365,7 +392,47 @@ final class QwvSecurityInfo extends Struct {
   external int session;
 }
 
+/// 与 `QwvRasterRequest` 逐字段对应（`struct_size` 必须为布局大小）。
+///
+/// `region_*` 是显示空间（旋转裁剪后页面左上原点、y 向下）的显示点坐标；
+/// 区域判定与越界裁剪在原生侧完成。
+final class QwvRasterRequest extends Struct {
+  @Size()
+  external int structSize;
+
+  @Double()
+  external double scale;
+
+  @Size()
+  external int maxPixels;
+
+  @Int32()
+  external int allowTruncated;
+
+  @Int32()
+  external int purpose;
+
+  @Int32()
+  external int hasRegion;
+
+  @Double()
+  external double regionX;
+
+  @Double()
+  external double regionY;
+
+  @Double()
+  external double regionWidth;
+
+  @Double()
+  external double regionHeight;
+}
+
 /// 与 `QwvRasterReport` 逐字段对应（`struct_size` 至少为布局大小）。
+///
+/// 前 9 字段为 U02 布局，尾部为 U03 外观诊断字段；legacy 路径下 `coverage`
+/// 与 U03 字段按实现填 0。像素缓冲用 `qwv_raster_report_free` 或
+/// `qwv_free_pixels` 释放。
 final class QwvRasterReport extends Struct {
   @Size()
   external int structSize;
@@ -392,6 +459,15 @@ final class QwvRasterReport extends Struct {
 
   @Uint32()
   external int coverage;
+
+  @Size()
+  external int annotationsMissingAppearance;
+
+  @Size()
+  external int widgetsMissingAppearance;
+
+  @Int32()
+  external int needsAppearances;
 }
 
 typedef _OpenNative =
@@ -473,6 +549,21 @@ typedef _RasterReportDart =
       double,
       int,
       int,
+      Pointer<QwvRasterReport>,
+    );
+
+typedef _RasterPageExNative =
+    Int32 Function(
+      Pointer<Void>,
+      UintPtr,
+      Pointer<QwvRasterRequest>,
+      Pointer<QwvRasterReport>,
+    );
+typedef _RasterPageExDart =
+    int Function(
+      Pointer<Void>,
+      int,
+      Pointer<QwvRasterRequest>,
       Pointer<QwvRasterReport>,
     );
 

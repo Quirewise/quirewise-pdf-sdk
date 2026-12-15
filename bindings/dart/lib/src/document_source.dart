@@ -226,6 +226,17 @@ class RasterDiagnostics {
 }
 
 /// 位图请求：只出 RGBA8（小端），区域与缩放都由调用方决定。
+///
+/// **区域坐标**是显示空间：旋转裁剪后页面的**左上**原点、x 向右、y 向下，
+/// 单位显示点（与 [PageInfo.width]/[PageInfo.height] 一致，已含 UserUnit）。
+/// 区间为 `[x, x+width] × [y, y+height]`；`width` 与 `height` 同时 > 0 才是
+/// 区域请求，二者都为 0 表示整页。越界部分被裁掉；完全不相交或零面积抛
+/// [EngineErrorCode.argument]。输出尺寸按**裁剪后的可见区域**与缩放计算。
+///
+/// **缩放优先级**：`outWidth`/`outHeight` 都 > 0 时按 `min(outWidth/区域宽,
+/// outHeight/区域高)` 等比适配；只给一个时按该边；都不给时才使用 [scale]。
+/// 输出尺寸为 `ceil(区域宽 × scale) × ceil(区域高 × scale)`，且不超过请求框。
+/// [scale] 在给出任一输出尺寸时被忽略。
 class RasterRequest {
   const RasterRequest({
     required this.page,
@@ -245,7 +256,8 @@ class RasterRequest {
   /// 1.0 = 72 dpi。
   final double scale;
 
-  /// 页面坐标下的取景区域；宽高为 0 表示整页。
+  /// 显示空间取景区域（左上原点、y 向下、显示点）；宽高都为 0 表示整页。
+  /// 负的 x/y 允许，表示从页面外开始的越界请求，会被裁剪到页面内。
   final double x;
   final double y;
   final double width;
@@ -254,20 +266,25 @@ class RasterRequest {
   final int outWidth;
   final int outHeight;
 
-  /// 可选的像素预算上限（设备像素）。null 时使用 SDK 的默认预算。
+  /// 可选的像素预算上限（设备像素）。null 时使用 SDK 默认预算。
   ///
   /// 超出且 [allowTruncated] 为 false 时抛
-  /// `EngineException(EngineErrorCode.limit)`；为 true 时返回底部被裁掉的
-  /// 部分位图。
+  /// `EngineException(EngineErrorCode.limit)`；为 true 时返回保留顶部行的
+  /// 部分位图，[Raster.truncated] 为 true。预算按输出像素数严格限制，
+  /// 不足一整行时仍报 limit，不会越过预算分配。
   final int? maxPixels;
 
-  /// 是否允许像素预算截断。默认 false，保持旧调用者的严格行为。
+  /// 是否允许像素预算截断顶部以下的行。默认 false，保持旧调用者的严格行为。
   ///
-  /// 旧动态库没有可截断入口，设置 true 会抛
-  /// `EngineException(EngineErrorCode.unsupported)`，不会静默返回整页。
+  /// 旧动态库没有可截断入口；区域请求或 `allowTruncated=true` 会抛
+  /// [EngineErrorCode.unsupported]，不会静默返回整页。
   final bool allowTruncated;
 
-  bool get isFullPage => width <= 0 || height <= 0;
+  /// 区域请求：宽高同时为正。
+  bool get hasRegion => width > 0 && height > 0;
+
+  /// 整页请求：宽高都为 0。单边为 0 或负值属于非法请求。
+  bool get isFullPage => width == 0 && height == 0;
 
   int get byteLength => outWidth * outHeight * 4;
 }
