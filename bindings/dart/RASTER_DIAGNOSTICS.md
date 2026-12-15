@@ -143,7 +143,9 @@ raster.diagnostics?.needsAppearances;   // /AcroForm /NeedAppearances
 - 仅导出 U07 取消符号的旧库（有 `qwv_operation_*` +
   `qwv_raster_page_cancellable`、无统一 `ex`）：整页、legacy 用途请求走
   `qwv_raster_page_cancellable`；区域/用途请求报 `unsupported`。该入口不输出
-  `truncated`，需要截断诊断时使用统一入口。
+  `truncated`，需要截断诊断时使用统一入口；回退路径拒绝
+  `allowTruncated=true`（抛 `unsupported`），不会把可能截断的结果报成
+  `truncated=false`。
 - 发行基线（无上述新符号）：正常页、损坏图片页仍可用；`opsSkipped` 照常返回，
   完整性为 `unknown`（损坏图片为 `incomplete`）；`allowTruncated: true` 报
   `unsupported`；截断状态不会伪造；区域请求报 `unsupported`。
