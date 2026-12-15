@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'document_metadata.dart';
@@ -74,12 +75,28 @@ class EngineException implements Exception {
 ///
 /// 约定与 Quirewise 视图 ABI 一致：单位 pt，原点在裁剪后页面的左上角，
 /// y 轴向下；[width]/[height] 是**已应用裁剪与旋转**后的显示尺寸。
+///
+/// 原始边界与显示尺寸严格分开：
+/// - [mediaBox] / [cropBox]：原始 PDF 用户空间矩形（左下原点、y 向上），
+///   未旋转、未乘 UserUnit；
+/// - [width] / [height]：显示点尺寸 = 旋转后 CropBox × [userUnit]，只乘一次；
+/// - [rotation]：归一化后的 /Rotate（0/90/180/270），顺时针应用到显示；
+/// - [index]：真实 0 基页序号；[label] 是逻辑页码标签，二者分开。
+///
+/// 旧版动态库（缺 `qwv_page_info_ex`）只通过旧 `qwv_page_info` 给出
+/// [width]/[height]/[rotation]；[mediaBox]、[cropBox]、[hasCropBox]、
+/// [userUnit]、[label] 为 null（未知），不得按默认值猜测。
 class PageInfo {
   const PageInfo({
     required this.index,
     required this.width,
     required this.height,
     required this.rotation,
+    this.mediaBox,
+    this.cropBox,
+    this.hasCropBox,
+    this.userUnit,
+    this.label,
     this.hasText = false,
     this.hasTransparency = false,
   });
@@ -88,12 +105,265 @@ class PageInfo {
   final double width;
   final double height;
 
-  /// 原始旋转角：0 / 90 / 180 / 270（不做归一化）。
+  /// 归一化后的 /Rotate：0 / 90 / 180 / 270；显示时顺时针应用到页面。
   final int rotation;
+
+  /// 原始 /MediaBox（PDF 用户空间，未旋转、未乘 UserUnit，单位 pt）。
+  /// 旧版动态库缺扩展几何时为 null。
+  final PdfRect? mediaBox;
+
+  /// 原始有效 CropBox；无 /CropBox 时等于 [mediaBox]。未旋转、未乘 UserUnit。
+  /// 旧版动态库缺扩展几何时为 null。
+  final PdfRect? cropBox;
+
+  /// 页面是否有 /CropBox 并生效；旧版动态库为 null。
+  final bool? hasCropBox;
+
+  /// /UserUnit，默认 1.0；已经且只乘一次到 [width]/[height]。
+  /// 旧版动态库为 null。
+  final double? userUnit;
+
+  /// 逻辑页码标签（如 `Cover 1`、`i`、`App-b`）。没有 /PageLabels 或位于首个
+  /// 范围之前时使用 PDF 默认十进制 1 基编号。它与真实 0 基页序号 [index]
+  /// 分开；旧版动态库为 null（未知）。
+  final String? label;
+
   final bool hasText;
   final bool hasTransparency;
 
   double get aspectRatio => width / height;
+
+  /// 原始用户空间矩形 → 显示空间矩形（左上原点、y 向下、显示点）。
+  ///
+  /// /Rotate 与 /UserUnit 各应用一次，非零 CropBox 原点在这里被减去。
+  /// 旧版动态库缺少原始几何（[cropBox] 或 [userUnit] 为 null）时抛
+  /// [StateError]。
+  PdfRect userRectToDisplay(PdfRect rect) {
+    final crop = _requireRawGeometry();
+    final uu = userUnit!;
+    final a = _userPointToDisplay(rect.x0, rect.y0, crop, uu);
+    final b = _userPointToDisplay(rect.x1, rect.y1, crop, uu);
+    return PdfRect(
+      math.min(a.$1, b.$1),
+      math.min(a.$2, b.$2),
+      math.max(a.$1, b.$1),
+      math.max(a.$2, b.$2),
+    );
+  }
+
+  /// 显示空间矩形 → 原始用户空间矩形（撤销旋转、裁剪原点与 UserUnit 一次）。
+  ///
+  /// 旧版动态库缺少原始几何时抛 [StateError]。
+  PdfRect displayRectToUser(PdfRect rect) {
+    final crop = _requireRawGeometry();
+    final uu = userUnit!;
+    final a = _displayPointToUser(rect.x0, rect.y0, crop, uu);
+    final b = _displayPointToUser(rect.x1, rect.y1, crop, uu);
+    return PdfRect(
+      math.min(a.$1, b.$1),
+      math.min(a.$2, b.$2),
+      math.max(a.$1, b.$1),
+      math.max(a.$2, b.$2),
+    );
+  }
+
+  PdfRect _requireRawGeometry() {
+    final crop = cropBox;
+    if (crop == null || userUnit == null) {
+      throw StateError('PageInfo 缺少原始几何（旧版动态库）：无法换算坐标');
+    }
+    return crop;
+  }
+
+  (double, double) _userPointToDisplay(
+    double x,
+    double y,
+    PdfRect crop,
+    double uu,
+  ) {
+    switch (rotation) {
+      case 0:
+        return ((x - crop.x0) * uu, (crop.y1 - y) * uu);
+      case 90:
+        return ((y - crop.y0) * uu, (x - crop.x0) * uu);
+      case 180:
+        return ((crop.x1 - x) * uu, (y - crop.y0) * uu);
+      case 270:
+        return ((crop.y1 - y) * uu, (crop.x1 - x) * uu);
+      default:
+        throw StateError('未知旋转角 $rotation（应为 0/90/180/270）');
+    }
+  }
+
+  (double, double) _displayPointToUser(
+    double x,
+    double y,
+    PdfRect crop,
+    double uu,
+  ) {
+    final dx = x / uu;
+    final dy = y / uu;
+    switch (rotation) {
+      case 0:
+        return (crop.x0 + dx, crop.y1 - dy);
+      case 90:
+        return (crop.x0 + dy, crop.y0 + dx);
+      case 180:
+        return (crop.x1 - dx, crop.y0 + dy);
+      case 270:
+        return (crop.x1 - dy, crop.y1 - dx);
+      default:
+        throw StateError('未知旋转角 $rotation（应为 0/90/180/270）');
+    }
+  }
+}
+
+/// `/PageLabels` 编号样式；数值与 `QwPdfViewPageLabel.style` 一致。
+enum PageLabelStyle {
+  decimal(0),
+  upperRoman(1),
+  lowerRoman(2),
+  upperAlpha(3),
+  lowerAlpha(4);
+
+  const PageLabelStyle(this.value);
+  final int value;
+}
+
+/// 一个 `/PageLabels` 范围：真实页 `[startPage, nextStart)` 共用该编号规则。
+class PageLabelRange {
+  const PageLabelRange({
+    required this.startPage,
+    required this.style,
+    required this.startNumber,
+    required this.prefix,
+  });
+
+  /// 真实 0 基页序号（不是逻辑页码）。
+  final int startPage;
+  final PageLabelStyle style;
+  final int startNumber;
+  final String prefix;
+}
+
+/// 文档的逻辑页码规则；与真实页序号分开。
+///
+/// [ranges] 的 `startPage` 和 [PageInfo.index] 都是真实 0 基页序号；
+/// [labelFor] 才返回界面使用的逻辑标签。没有 `/PageLabels`（或位于首个范围
+/// 之前）时按 PDF 默认十进制 1 基编号（`1`、`2`…）。
+class PageLabels {
+  const PageLabels(this.ranges);
+
+  final List<PageLabelRange> ranges;
+
+  bool get isEmpty => ranges.isEmpty;
+
+  /// 真实 0 基页序号 [pageIndex] 的逻辑标签。
+  ///
+  /// 取 `startPage <= pageIndex` 中 `startPage` 最大的范围；重复时后出现的
+  /// 范围生效。首个范围之前或没有范围时返回默认十进制编号（1 基）。
+  String labelFor(int pageIndex) {
+    if (pageIndex < 0) {
+      throw RangeError.value(pageIndex, 'pageIndex', '页序号不能为负');
+    }
+    PageLabelRange? best;
+    for (final range in ranges) {
+      if (range.startPage <= pageIndex &&
+          (best == null || range.startPage >= best.startPage)) {
+        best = range;
+      }
+    }
+    if (best == null) return '${pageIndex + 1}';
+    final number = best.startNumber + (pageIndex - best.startPage);
+    return '${best.prefix}${_formatLabelNumber(best.style, number)}';
+  }
+}
+
+String _formatLabelNumber(PageLabelStyle style, int number) {
+  if (number <= 0) return '$number';
+  switch (style) {
+    case PageLabelStyle.decimal:
+      return '$number';
+    case PageLabelStyle.upperRoman:
+      return _roman(number, upper: true);
+    case PageLabelStyle.lowerRoman:
+      return _roman(number, upper: false);
+    case PageLabelStyle.upperAlpha:
+      return _alpha(number, upper: true);
+    case PageLabelStyle.lowerAlpha:
+      return _alpha(number, upper: false);
+  }
+}
+
+String _roman(int number, {required bool upper}) {
+  if (number > 3999) return '$number';
+  const table = <(int, String)>[
+    (1000, 'M'),
+    (900, 'CM'),
+    (500, 'D'),
+    (400, 'CD'),
+    (100, 'C'),
+    (90, 'XC'),
+    (50, 'L'),
+    (40, 'XL'),
+    (10, 'X'),
+    (9, 'IX'),
+    (5, 'V'),
+    (4, 'IV'),
+    (1, 'I'),
+  ];
+  final out = StringBuffer();
+  var rest = number;
+  for (final (value, token) in table) {
+    while (rest >= value) {
+      out.write(token);
+      rest -= value;
+    }
+  }
+  final text = out.toString();
+  return upper ? text : text.toLowerCase();
+}
+
+String _alpha(int number, {required bool upper}) {
+  final codePoints = <int>[];
+  var rest = number;
+  while (rest > 0) {
+    rest -= 1;
+    codePoints.add((upper ? 0x41 : 0x61) + rest % 26);
+    rest ~/= 26;
+  }
+  return String.fromCharCodes(codePoints.reversed);
+}
+
+/// Catalog `/ViewerPreferences` 子集。
+///
+/// 这是查看器偏好，不是打印授权：有效打印权限来自
+/// `DocumentSecurity.printPermission`，二者互不推导、互不覆盖。
+class ViewerPreferences {
+  const ViewerPreferences({
+    this.hideToolbar = false,
+    this.hideMenubar = false,
+    this.hideWindowUi = false,
+    this.fitWindow = false,
+    this.displayDocTitle = false,
+    this.direction = 0,
+    this.printScalingNone = false,
+  });
+
+  final bool hideToolbar;
+  final bool hideMenubar;
+  final bool hideWindowUi;
+  final bool fitWindow;
+  final bool displayDocTitle;
+
+  /// 0 = L2R，1 = R2L。
+  final int direction;
+
+  /// 文档是否要求打印不缩放（`/PrintScaling /None`）。
+  ///
+  /// false 表示未要求 None（键缺失或为其它值，按查看器默认处理），是有来源的
+  /// 已知值而非未知；旧版动态库整体返回 null。
+  final bool printScalingNone;
 }
 
 /// 打开后即可拿到的文档级信息。
@@ -389,6 +659,17 @@ abstract class DocumentSource {
   Future<DocumentInfo> open(String path, {String? password});
 
   Future<PageInfo> pageInfo(int page);
+
+  /// 查看器偏好（`/ViewerPreferences` 子集）。
+  ///
+  /// 旧版动态库缺 `qwv_view_preferences` 符号时返回 null（未知），不得用
+  /// 默认值冒充。锁定文档抛 [EngineErrorCode.locked]。
+  Future<ViewerPreferences?> viewerPreferences();
+
+  /// 逻辑页码规则（`/PageLabels`）。旧版动态库缺符号时返回 null（未知）。
+  /// 空范围表示文档没有显式 `/PageLabels`（按默认十进制编号）。
+  /// 锁定文档抛 [EngineErrorCode.locked]。
+  Future<PageLabels?> pageLabels();
 
   /// 渲染一页。传入 [operation] 时使用可协作取消的原生入口（U07）；任务
   /// 被取消时抛 `EngineException(EngineErrorCode.canceled)`，不返回部分位图。

@@ -74,6 +74,32 @@ if (info.metadata.infoState == MetadataInfoState.unavailable) {
 元数据取自 `open()` 已持有的同一内存快照，之后移动、替换或删除原文件都不会
 改变它。字符串是 Dart 值副本，不依赖原生句柄生命周期。旧 ABI 2 动态库缺少
 `qwv_metadata_info` 时，所有字段保持 `unknown`，`title`/`author` 为 `null`。
+## 页面几何、逻辑页码与查看器偏好
+
+`PageInfo` 把原始矩形（`mediaBox`、`cropBox`，PDF 用户空间，未旋转、未乘
+`/UserUnit`）与显示尺寸（`width`、`height`，旋转后 CropBox × `/UserUnit`，
+只乘一次）分开，并给出归一化后的顺时针 `rotation`。`label` 是逻辑页码
+标签，与真实 0 基页序号 `index` 分开；`userRectToDisplay()` 与
+`displayRectToUser()` 各只应用一次旋转与 `/UserUnit`。
+
+```dart
+final page = await pdf.pageInfo(0);
+print('${page.index}: ${page.label} ${page.width}x${page.height}pt '
+    'rotate=${page.rotation}');
+print('raw crop=${page.cropBox} userUnit=${page.userUnit}');
+
+final labels = await pdf.pageLabels(); // 旧库为 null
+print(labels?.labelFor(2)); // 逻辑标签；无 /PageLabels 时按默认十进制
+final prefs = await pdf.viewerPreferences(); // 旧库为 null
+print(prefs?.printScalingNone); // 仅 /PrintScaling /None；不是打印权限
+```
+
+旧版 ABI 2 动态库不导出 `qwv_page_info_ex`、`qwv_view_preferences` 或
+`qwv_page_labels`：`PageInfo` 仍通过旧 `qwv_page_info` 给出
+`width`/`height`/`rotation`，原始矩形、`/UserUnit`、逻辑标签、查看器偏好
+与页码规则为 null（未知），不用默认值冒充。文档锁定时几何、页码与偏好查询
+抛 `EngineErrorCode.locked`。`ViewerPreferences.printScalingNone` 是查看器
+偏好，有效打印权限取 `DocumentInfo.security.printPermission`，二者独立。
 
 ## 构建与验证
 
@@ -86,6 +112,7 @@ python native/tools/verify_native.py dist/libquirewise.so --fixture build/smoke.
 python native/tools/verify_security.py dist/libquirewise.so
 
 python native/tools/verify_metadata.py dist/libquirewise.so
+python native/tools/verify_page_geometry.py dist/libquirewise.so
 export QUIREWISE_DLL="$PWD/dist/libquirewise.so"
 export QUIREWISE_TEST_PDF="$PWD/build/smoke.pdf"
 cd bindings/dart

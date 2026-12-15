@@ -8,8 +8,9 @@
 - `qw_pdf_view_repair_count(doc)` 返回打开或最近一次成功解锁时记录的修复动作数。
   默认关闭修复。设置 `options.repair_level = QW_REPAIR_R1` 可尝试重建交叉引用表。
   即使恢复多个对象，重建一次也只计一次。文档无修复或句柄为空时返回 0。
-- `QwPdfViewPageInfo`：MediaBox / CropBox / Rotate / UserUnit，旋转后的
-  width/height（点）；
+- `QwPdfViewPageInfo`：原始 MediaBox / CropBox（用户空间，未旋转、未乘
+  UserUnit）、归一化 Rotate、UserUnit，以及旋转后的显示尺寸 width/height
+  （显示点，UserUnit 只乘一次）；详见下节；
 - 加密三态：`UNLOCKED` / `LOCKED` / `WRONG_PASSWORD`，`qw_pdf_view_unlock()`
   在不销毁句柄的前提下重新打开；
 - 安全状态：`qw_pdf_view_security_info()` 独立返回文档加密事实（不因解锁变成
@@ -76,3 +77,27 @@ Form 与注释外观作用域内的图像。
 `qw_pdf_view_oc_visible_in_scope`、`qw_pdf_view_image_in_scope`）保持原行为：
 注释不按 `/F` 过滤，可选内容只看默认配置 `/D` 的 `/ON`、`/OFF`，不评估 `/AS`
 与 `/Usage`。需要规范屏幕或打印语义的调用端使用显式用途入口。
+## 页面几何、逻辑页码与查看器偏好
+
+三种坐标/编号概念保持分开：
+
+| 概念 | 来源 | 单位与方向 |
+|---|---|---|
+| 原始矩形 | `media_box`、`crop_box`（无 `/CropBox` 时等于 `media_box`） | PDF 用户空间：左下原点、y 向上、用户单位；未旋转、未乘 `/UserUnit` |
+| 显示尺寸 | `width`、`height` | 显示点：旋转后有效 CropBox × `/UserUnit`，**只乘一次**；显示空间为左上原点、y 向下 |
+| 真实页序号 | `index`、`QwPdfViewPageLabel.start_page` | 0 基页树索引 |
+| 逻辑页码 | `/PageLabels` 的 `prefix` + `style`/`start_number` | 字符串标签；无 `/PageLabels` 或首个范围之前按默认十进制 1 基编号 |
+
+`rotation` 为归一化后的 `/Rotate`（0/90/180/270），顺时针应用。显示区域
+`[X0,X1]×[Y0,Y1]` 换算回 C 视口使用的未旋转用户空间时，先令
+`sx = X / user_unit`、`sy = (H - Y) / user_unit`（`H` 为显示高度），再按
+`rotation` 反解；`examples/page_geometry.c` 给出完整可运行示例。`/UserUnit`
+已在 `width`/`height` 中生效，映射设备像素时不得再乘一次。
+
+`qw_pdf_view_page_labels()` 只读取 `/PageLabels` 的 `/Nums` 数组（不展开
+`/Kids`），`start_page` 是真实 0 基页序号。`qw_pdf_view_preferences()` 返回
+`/ViewerPreferences` 子集；`print_scaling_none` 仅在 `/PrintScaling /None`
+时为 1，缺失或其它值为 0（查看器默认，不是未知）。偏好与有效打印权限
+（`qw_pdf_view_security_info().print_permission`）相互独立，不得互相推导。
+锁定句柄调用页码或偏好查询返回 `QW_STATUS_ERR_SECURITY`；缺失
+`/ViewerPreferences` 或键时返回已知默认值（false/0）。

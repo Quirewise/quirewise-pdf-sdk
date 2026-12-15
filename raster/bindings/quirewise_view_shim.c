@@ -942,6 +942,171 @@ QWV_API void qwv_page_text_free(QwvTextRun *runs, size_t count) {
     free(runs);
 }
 
+/* ------------------------------------------------------------------ */
+/* 页面几何、查看器偏好与逻辑页码（ABI 2 追加能力）                      */
+
+/*
+ * Extended page geometry. The historical qwv_page_info() only exposes the
+ * display size and rotation; this additive symbol also returns the raw boxes
+ * and /UserUnit. Raw boxes are unrotated PDF user-space points (before
+ * /UserUnit); width/height are the display size in display points with
+ * /UserUnit applied exactly once. Older libraries do not export this symbol.
+ */
+typedef struct QwvPageInfoEx {
+    size_t struct_size;   /* input: sizeof(QwvPageInfoEx); output: size written */
+    size_t index;         /* real 0-based page index */
+    double media_x0;
+    double media_y0;
+    double media_x1;
+    double media_y1;
+    double crop_x0;       /* raw effective CropBox; equals MediaBox when absent */
+    double crop_y0;
+    double crop_x1;
+    double crop_y1;
+    double width;         /* display width: rotated CropBox * /UserUnit (once) */
+    double height;        /* display height: rotated CropBox * /UserUnit (once) */
+    double user_unit;     /* /UserUnit, 1.0 by default */
+    int has_crop_box;     /* 1 when /CropBox is present */
+    int rotation;         /* normalized 0/90/180/270, clockwise */
+} QwvPageInfoEx;
+
+QWV_API int qwv_page_info_ex(void *doc, size_t index, QwvPageInfoEx *out_info) {
+    if (out_info == NULL || out_info->struct_size < sizeof(*out_info)) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    memset(out_info, 0, sizeof(*out_info));
+    out_info->struct_size = sizeof(*out_info);
+    if (doc == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+
+    QwPdfViewPageInfo info;
+    memset(&info, 0, sizeof(info));
+    QwStatus status = qw_pdf_view_page_info((const QwPdfViewDoc *)doc, index,
+                                            &info);
+    if (status != QW_STATUS_OK) return (int)status;
+
+    out_info->index = info.index;
+    out_info->media_x0 = info.media_box.x0;
+    out_info->media_y0 = info.media_box.y0;
+    out_info->media_x1 = info.media_box.x1;
+    out_info->media_y1 = info.media_box.y1;
+    out_info->crop_x0 = info.crop_box.x0;
+    out_info->crop_y0 = info.crop_box.y0;
+    out_info->crop_x1 = info.crop_box.x1;
+    out_info->crop_y1 = info.crop_box.y1;
+    out_info->width = info.width;
+    out_info->height = info.height;
+    out_info->user_unit = info.user_unit;
+    out_info->has_crop_box = info.has_crop_box;
+    out_info->rotation = info.rotation;
+    return (int)QW_STATUS_OK;
+}
+
+/*
+ * Catalog /ViewerPreferences subset. `print_scaling_none` is 1 only for
+ * /PrintScaling /None; an absent or different value is 0 (viewer default).
+ * This preference is independent of the effective print permission.
+ */
+typedef struct QwvViewPreferences {
+    size_t struct_size;    /* input: sizeof(QwvViewPreferences) */
+    int hide_toolbar;
+    int hide_menubar;
+    int hide_window_ui;
+    int fit_window;
+    int display_doc_title;
+    int direction;         /* 0 L2R, 1 R2L */
+    int print_scaling_none;
+} QwvViewPreferences;
+
+QWV_API int qwv_view_preferences(void *doc, QwvViewPreferences *out_prefs) {
+    if (out_prefs == NULL || out_prefs->struct_size < sizeof(*out_prefs)) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    memset(out_prefs, 0, sizeof(*out_prefs));
+    out_prefs->struct_size = sizeof(*out_prefs);
+    if (doc == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+
+    QwPdfViewPreferences prefs;
+    memset(&prefs, 0, sizeof(prefs));
+    QwStatus status = qw_pdf_view_preferences((const QwPdfViewDoc *)doc,
+                                              &prefs);
+    if (status != QW_STATUS_OK) return (int)status;
+
+    out_prefs->hide_toolbar = prefs.hide_toolbar;
+    out_prefs->hide_menubar = prefs.hide_menubar;
+    out_prefs->hide_window_ui = prefs.hide_window_ui;
+    out_prefs->fit_window = prefs.fit_window;
+    out_prefs->display_doc_title = prefs.display_doc_title;
+    out_prefs->direction = prefs.direction;
+    out_prefs->print_scaling_none = prefs.print_scaling_none;
+    return (int)QW_STATUS_OK;
+}
+
+/*
+ * One /PageLabels range. `start_page` is the real 0-based page index; the
+ * logical label is derived from prefix/style/start_number. `prefix` is
+ * malloc-owned and released by qwv_page_labels_free().
+ */
+typedef struct QwvPageLabelRange {
+    size_t start_page;
+    int style;             /* 0 decimal, 1 upper roman, 2 lower roman,
+                            * 3 upper alpha, 4 lower alpha */
+    int start_number;      /* /St, default 1 */
+    char *prefix;          /* malloc-owned /P, never NULL (may be "") */
+} QwvPageLabelRange;
+
+QWV_API void qwv_page_labels_free(QwvPageLabelRange *ranges, size_t count) {
+    size_t i;
+    if (ranges == NULL) return;
+    for (i = 0u; i < count; ++i) {
+        free(ranges[i].prefix);
+    }
+    free(ranges);
+}
+
+QWV_API int qwv_page_labels(void *doc, QwvPageLabelRange **out_ranges,
+                            size_t *out_count) {
+    QwPdfViewPageLabel *items = NULL;
+    QwvPageLabelRange *ranges = NULL;
+    size_t count = 0u;
+    size_t i;
+    QwStatus status;
+
+    if (out_ranges == NULL || out_count == NULL) {
+        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    *out_ranges = NULL;
+    *out_count = 0u;
+    if (doc == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+
+    status = qw_pdf_view_page_labels((const QwPdfViewDoc *)doc, &items, &count);
+    if (status != QW_STATUS_OK) return (int)status;
+    if (count == 0u) {
+        qw_pdf_view_page_labels_free(items, count);
+        return (int)QW_STATUS_OK;
+    }
+    ranges = (QwvPageLabelRange *)calloc(count, sizeof(*ranges));
+    if (ranges == NULL) {
+        qw_pdf_view_page_labels_free(items, count);
+        return (int)QW_STATUS_ERR_OUT_OF_MEMORY;
+    }
+    for (i = 0u; i < count; ++i) {
+        ranges[i].start_page = items[i].start_page;
+        ranges[i].style = items[i].style;
+        ranges[i].start_number = items[i].start_number;
+        ranges[i].prefix =
+            qwv_strdup(items[i].prefix != NULL ? items[i].prefix : "");
+        if (ranges[i].prefix == NULL) {
+            qwv_page_labels_free(ranges, count);
+            qw_pdf_view_page_labels_free(items, count);
+            return (int)QW_STATUS_ERR_OUT_OF_MEMORY;
+        }
+    }
+    qw_pdf_view_page_labels_free(items, count);
+    *out_ranges = ranges;
+    *out_count = count;
+    return (int)QW_STATUS_OK;
+}
+
 QWV_API int qwv_abi_version(void) {
     return 2;
 }

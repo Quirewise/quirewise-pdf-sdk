@@ -101,7 +101,11 @@ typedef enum QwPdfPurpose {
     QW_PDF_PURPOSE_PRINT = 1
 } QwPdfPurpose;
 
-/* A page boundary in default user space (points, before /UserUnit scaling). */
+/*
+ * A raw page boundary in PDF default user space: origin at the lower-left of
+ * the MediaBox, y grows upward, unit = user unit. The rectangle is unrotated
+ * and is NOT multiplied by /UserUnit.
+ */
 typedef struct QwPdfViewBox {
     double x0;
     double y0;
@@ -116,17 +120,42 @@ typedef struct QwPdfViewOptions {
     QwLimits limits;         /* zero fields take the frozen defaults */
 } QwPdfViewOptions;
 
-/* Geometry of one page. Width/height are the rotated CropBox size in points. */
+/*
+ * Geometry of one page.
+ *
+ * Raw boxes (`media_box`, `crop_box`) stay in unrotated PDF default user space
+ * and never include /UserUnit. `rotation` is /Rotate normalised to 0, 90, 180
+ * or 270 and is applied clockwise to the page for display.
+ *
+ * Display space starts at the top-left of the rotated effective CropBox, x to
+ * the right, y downward, in display points (1/72 in). `width`/`height` are the
+ * display size: the effective CropBox size, with its axes swapped when
+ * `rotation` is 90 or 270, multiplied by `user_unit` EXACTLY ONCE:
+ *
+ *   width  = (rotation in {90,270} ? crop height : crop width)  * user_unit
+ *   height = (rotation in {90,270} ? crop width  : crop height) * user_unit
+ *
+ * So `user_unit` must not be applied again when mapping display points to
+ * device pixels. A display-space point (X, Y) maps back to raw user space as
+ * follows, with crop = (cx0, cy0, cx1, cy1) and uu = user_unit:
+ *
+ *   rotation 0:   ux = cx0 + X/uu, uy = cy1 - Y/uu
+ *   rotation 90:  ux = cx0 + Y/uu, uy = cy0 + X/uu
+ *   rotation 180: ux = cx1 - X/uu, uy = cy0 + Y/uu
+ *   rotation 270: ux = cx1 - Y/uu, uy = cy1 - X/uu
+ *
+ * A page without /CropBox reports has_crop_box == 0 and crop_box == media_box.
+ */
 typedef struct QwPdfViewPageInfo {
     size_t struct_size;      /* sizeof(QwPdfViewPageInfo) */
     size_t index;            /* 0-based */
-    QwPdfViewBox media_box;
-    QwPdfViewBox crop_box;   /* equals media_box when the page has no CropBox */
-    int has_crop_box;
-    int rotation;            /* normalized to 0, 90, 180 or 270 */
-    double width;            /* CropBox width after rotation */
-    double height;           /* CropBox height after rotation */
-    double user_unit;        /* /UserUnit, 1.0 by default */
+    QwPdfViewBox media_box;  /* raw /MediaBox, user space, before /UserUnit */
+    QwPdfViewBox crop_box;   /* raw effective CropBox; equals media_box when absent */
+    int has_crop_box;        /* 1 when /CropBox is present */
+    int rotation;            /* /Rotate normalized to 0, 90, 180 or 270 (clockwise) */
+    double width;            /* display width: rotated CropBox * user_unit (once) */
+    double height;           /* display height: rotated CropBox * user_unit (once) */
+    double user_unit;        /* /UserUnit, 1.0 by default; already in width/height */
 } QwPdfViewPageInfo;
 
 /* Opaque document handle. */
@@ -490,16 +519,35 @@ typedef struct QwPdfViewPattern {
     size_t content_size;
 } QwPdfViewPattern;
 
-/* One /PageLabels range: pages [start_page, next_start) share this numbering. */
+/*
+ * One /PageLabels range: real pages [start_page, next_start) share this
+ * numbering. `start_page` is a real 0-based page index, NOT a logical label.
+ *
+ * The logical label of a real page is `prefix` followed by the number derived
+ * from `style` and `start_number`:
+ *   style 0: decimal            ("1")
+ *   style 1: upper roman        ("I", "II", ...; 1..3999)
+ *   style 2: lower roman        ("i", "ii", ...)
+ *   style 3: upper alpha        ("A".."Z", "AA", ...)
+ *   style 4: lower alpha        ("a".."z", "aa", ...)
+ * Pages before the first range, and documents without /PageLabels, use the
+ * PDF default decimal numbering starting at 1 ("1", "2", ...). Only the /Nums
+ * array is read; /Kids trees are not expanded.
+ */
 typedef struct QwPdfViewPageLabel {
-    size_t start_page;
+    size_t start_page;      /* real 0-based page index where this range starts */
     int style;              /* PDF /S: 0 decimal, 1 upper roman, 2 lower roman,
                              * 3 upper alpha, 4 lower alpha */
     int start_number;       /* /St, default 1 */
     char *prefix;           /* malloc-owned /P, may be "" */
 } QwPdfViewPageLabel;
 
-/* Catalog /ViewerPreferences subset. */
+/*
+ * Catalog /ViewerPreferences subset. These are viewer preferences only: they
+ * never change the effective print permission (qw_pdf_view_security_info()).
+ * `print_scaling_none` is 1 only when /PrintScaling is /None; an absent or
+ * other value reports 0, meaning the viewer default applies (not "unknown").
+ */
 typedef struct QwPdfViewPreferences {
     int hide_toolbar;
     int hide_menubar;
@@ -510,12 +558,25 @@ typedef struct QwPdfViewPreferences {
     int print_scaling_none;
 } QwPdfViewPreferences;
 
+/*
+ * Resolves the /PageLabels ranges. Returns QW_STATUS_OK with *out_count == 0
+ * (and *out_items == NULL) when there are no explicit labels; the PDF default
+ * decimal numbering then applies. Returns QW_STATUS_ERR_SECURITY while locked
+ * and QW_STATUS_ERR_INVALID_ARGUMENT for a bad argument. The caller owns the
+ * result and releases it with qw_pdf_view_page_labels_free().
+ */
 QW_API QwStatus qw_pdf_view_page_labels(const QwPdfViewDoc *doc,
                                         QwPdfViewPageLabel **out_items,
                                         size_t *out_count);
 QW_API void qw_pdf_view_page_labels_free(QwPdfViewPageLabel *items,
                                          size_t count);
 
+/*
+ * Reads the viewer preferences. Missing /ViewerPreferences or missing keys
+ * report zero/false (known defaults). Returns QW_STATUS_ERR_SECURITY while
+ * locked and QW_STATUS_ERR_INVALID_ARGUMENT for a bad argument. The value is
+ * independent of the effective print permission.
+ */
 QW_API QwStatus qw_pdf_view_preferences(const QwPdfViewDoc *doc,
                                         QwPdfViewPreferences *out_prefs);
 

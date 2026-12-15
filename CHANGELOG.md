@@ -11,6 +11,17 @@
   `/NeedAppearances`、用途标志与不完整标志），新增合成用途样本
   `raster/tests/data/purpose/` 与逐区域像素断言矩阵；调用端不得以
   `ops_skipped == 0` 判定打印完整。
+- 页面几何与查看器偏好：新增 `qwv_page_info_ex`（原始 MediaBox/CropBox、
+  归一化旋转、UserUnit 与显示尺寸）、`qwv_view_preferences`（含
+  `print_scaling_none`）与 `qwv_page_labels`/`qwv_page_labels_free`
+  （逻辑页码范围，`start_page` 为真实 0 基页序号）。保持 ABI 2 与全部旧
+  `qwv_*` 符号；旧库缺符号时原始边界、UserUnit、标签与偏好保持未知。
+- Dart `PageInfo` 增加原始 `mediaBox`/`cropBox`/`hasCropBox`/`userUnit` 与
+  逻辑 `label`，提供 `userRectToDisplay()`/`displayRectToUser()`（旋转与
+  UserUnit 各一次）；`DocumentSource` 增加 `viewerPreferences()` 与
+  `pageLabels()`（`PageLabels.labelFor()` 默认十进制 1 基）。打印缩放偏好
+  与有效打印权限独立。新增合成样本 `view/tests/data/pdf/` 及生成器
+  `view/tests/generate_geometry_samples.py`。
 
 ## 0.63.0 - 2026-12-14
 

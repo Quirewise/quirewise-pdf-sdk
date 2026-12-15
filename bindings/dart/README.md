@@ -81,6 +81,35 @@ holds, so replacing or deleting the file afterwards does not change it. The
 strings are Dart copies; they are not tied to the native handle lifetime. With
 an older ABI 2 library that lacks `qwv_metadata_info`, every field stays
 `unknown` and `title`/`author` stay `null`.
+## Page geometry, page labels and viewer preferences
+
+`PageInfo` keeps the raw boxes (`mediaBox`, `cropBox`) in PDF user space
+(unrotated, before `/UserUnit`) separate from the display size (`width`,
+`height`: rotated CropBox × `/UserUnit`, applied exactly once) and reports the
+normalised clockwise `rotation`. `label` is the logical page label; it is
+separate from the real 0-based `index`. `userRectToDisplay()` and
+`displayRectToUser()` apply rotation and `/UserUnit` exactly once.
+
+```dart
+final page = await pdf.pageInfo(0);
+print('${page.index}: ${page.label} ${page.width}x${page.height}pt '
+    'rotate=${page.rotation}');
+print('raw crop=${page.cropBox} userUnit=${page.userUnit}');
+
+final labels = await pdf.pageLabels(); // null on pre-U08 libraries
+print(labels?.labelFor(2)); // logical label; decimal default when /PageLabels is absent
+final prefs = await pdf.viewerPreferences(); // null on pre-U08 libraries
+print(prefs?.printScalingNone); // /PrintScaling /None only; not a print permission
+```
+
+Older ABI 2 libraries do not export `qwv_page_info_ex`, `qwv_view_preferences`
+or `qwv_page_labels`. `PageInfo` then keeps `width`/`height`/`rotation` from the
+historical `qwv_page_info`, while the raw boxes, `/UserUnit`, label, viewer
+preferences and page labels are null (unknown), never guessed defaults.
+Geometry, label and preference queries throw `EngineErrorCode.locked` while the
+document is locked. `ViewerPreferences.printScalingNone` is a viewer
+preference; the effective print permission is
+`DocumentInfo.security.printPermission`, and the two are independent.
 
 ## Build and verify
 
@@ -93,6 +122,7 @@ python native/tools/verify_native.py dist/libquirewise.so --fixture build/smoke.
 python native/tools/verify_security.py dist/libquirewise.so
 
 python native/tools/verify_metadata.py dist/libquirewise.so
+python native/tools/verify_page_geometry.py dist/libquirewise.so
 export QUIREWISE_DLL="$PWD/dist/libquirewise.so"
 export QUIREWISE_TEST_PDF="$PWD/build/smoke.pdf"
 cd bindings/dart

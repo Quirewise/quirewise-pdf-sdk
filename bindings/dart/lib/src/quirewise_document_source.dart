@@ -31,6 +31,8 @@ class QuirewiseDocumentSource implements DocumentSource {
   Pointer<Void> _doc = nullptr;
   var _open = false;
   final _pageInfoCache = <int, PageInfo>{};
+  PageLabels? _pageLabelsCache;
+  var _pageLabelsLoaded = false;
 
   @override
   bool get isOpen => _open;
@@ -120,6 +122,8 @@ class QuirewiseDocumentSource implements DocumentSource {
         outDoc.value = nullptr;
         _open = true;
         _pageInfoCache.clear();
+        _pageLabelsCache = null;
+        _pageLabelsLoaded = false;
         return info;
       } finally {
         calloc.free(count);
@@ -138,19 +142,50 @@ class QuirewiseDocumentSource implements DocumentSource {
     final cached = _pageInfoCache[page];
     if (cached != null) return cached;
 
+    final b = _b;
+    if (b.supportsPageInfoEx) {
+      final ex = b.pageInfoEx(_doc, page);
+      if (ex != null) {
+        if (ex.status != 0) {
+          throw EngineException(
+            mapStatus(ex.status),
+            'page_info $page failed (status ${ex.status})',
+          );
+        }
+        final value = PageInfo(
+          index: page,
+          width: ex.width,
+          height: ex.height,
+          rotation: ex.rotation,
+          mediaBox: PdfRect(ex.mediaX0, ex.mediaY0, ex.mediaX1, ex.mediaY1),
+          cropBox: PdfRect(ex.cropX0, ex.cropY0, ex.cropX1, ex.cropY1),
+          hasCropBox: ex.hasCropBox != 0,
+          userUnit: ex.userUnit,
+          label: await _labelFor(page),
+          hasText: true,
+        );
+        _pageInfoCache[page] = value;
+        return value;
+      }
+    }
+
+    // Older ABI 2 libraries only expose the display size and rotation. The raw
+    // boxes, /UserUnit and the logical label stay unknown (null).
     final width = calloc<Double>();
     final height = calloc<Double>();
     final rotation = calloc<Int32>();
     try {
-      final status = _b.pageInfo(_doc, page, width, height, rotation);
+      final status = b.pageInfo(_doc, page, width, height, rotation);
       if (status != 0) {
         throw EngineException(mapStatus(status), 'page_info $page failed');
       }
+      final label = await _labelFor(page);
       final value = PageInfo(
         index: page,
         width: width.value,
         height: height.value,
         rotation: rotation.value,
+        label: label,
         hasText: true,
       );
       _pageInfoCache[page] = value;
@@ -160,6 +195,70 @@ class QuirewiseDocumentSource implements DocumentSource {
       calloc.free(height);
       calloc.free(rotation);
     }
+  }
+
+  @override
+  Future<ViewerPreferences?> viewerPreferences() async {
+    _ensureOpen();
+    final b = _b;
+    if (!b.supportsViewerPreferences) return null;
+    final native = b.viewerPreferences(_doc);
+    // The probe said the symbol exists; null here would be an internal mismatch.
+    if (native == null) return null;
+    if (native.status != 0) {
+      throw EngineException(
+        mapStatus(native.status),
+        'viewer_preferences failed (status ${native.status})',
+      );
+    }
+    return ViewerPreferences(
+      hideToolbar: native.hideToolbar,
+      hideMenubar: native.hideMenubar,
+      hideWindowUi: native.hideWindowUi,
+      fitWindow: native.fitWindow,
+      displayDocTitle: native.displayDocTitle,
+      direction: native.direction == 1 ? 1 : 0,
+      printScalingNone: native.printScalingNone,
+    );
+  }
+
+  @override
+  Future<PageLabels?> pageLabels() async {
+    _ensureOpen();
+    if (_pageLabelsLoaded) return _pageLabelsCache;
+    final b = _b;
+    final native = b.supportsPageLabels ? b.pageLabels(_doc) : null;
+    if (native == null) {
+      // Capability absent (old library): unknown, never an implicit default.
+      _pageLabelsCache = null;
+      _pageLabelsLoaded = true;
+      return null;
+    }
+    if (native.status != 0) {
+      throw EngineException(
+        mapStatus(native.status),
+        'page_labels failed (status ${native.status})',
+      );
+    }
+    final ranges = <PageLabelRange>[
+      for (final range in native.ranges)
+        PageLabelRange(
+          startPage: range.startPage,
+          style: _mapPageLabelStyle(range.style),
+          startNumber: range.startNumber,
+          prefix: range.prefix,
+        ),
+    ];
+    final labels = PageLabels(List.unmodifiable(ranges));
+    _pageLabelsCache = labels;
+    _pageLabelsLoaded = true;
+    return labels;
+  }
+
+  /// Logical label of a real page; null when the library lacks the labels query.
+  Future<String?> _labelFor(int page) async {
+    final labels = await pageLabels();
+    return labels?.labelFor(page);
   }
 
   @override
@@ -642,6 +741,8 @@ class QuirewiseDocumentSource implements DocumentSource {
     }
     _open = false;
     _pageInfoCache.clear();
+    _pageLabelsCache = null;
+    _pageLabelsLoaded = false;
   }
 
   void _ensureOpen() {
@@ -719,6 +820,23 @@ class _RasterRegion {
   final double width;
   final double height;
   final bool isRegion;
+}
+
+/// `QwPdfViewPageLabel.style` → [PageLabelStyle]. Unknown values fall back to
+/// decimal numbering, matching the C view mapping.
+PageLabelStyle _mapPageLabelStyle(int value) {
+  switch (value) {
+    case 1:
+      return PageLabelStyle.upperRoman;
+    case 2:
+      return PageLabelStyle.lowerRoman;
+    case 3:
+      return PageLabelStyle.upperAlpha;
+    case 4:
+      return PageLabelStyle.lowerAlpha;
+    default:
+      return PageLabelStyle.decimal;
+  }
 }
 
 /// `QwStatus` → [EngineErrorCode]。映射固定，不可重排。

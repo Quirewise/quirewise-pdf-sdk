@@ -184,4 +184,31 @@ if(BUILD_TESTING)
         COMMAND quirewise_pdf_view_leak_test)
     set_tests_properties(quirewise_pdf_view_leak_test PROPERTIES
         ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_view_page_geometry_test
+        tests/pdf_view_page_geometry_test.c)
+    target_compile_features(quirewise_pdf_view_page_geometry_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_view_page_geometry_test PRIVATE Quirewise::PdfView)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_view_page_geometry_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_view_page_geometry_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_view_page_geometry_test
+        COMMAND quirewise_pdf_view_page_geometry_test)
+    set_tests_properties(quirewise_pdf_view_page_geometry_test PROPERTIES
+        ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_page_geometry_example
+        examples/page_geometry.c)
+    target_compile_features(quirewise_page_geometry_example PRIVATE c_std_11)
+    target_link_libraries(quirewise_page_geometry_example PRIVATE Quirewise::PdfView)
+    if(MSVC)
+        target_compile_options(quirewise_page_geometry_example PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_page_geometry_example PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_page_geometry_example
+        COMMAND quirewise_page_geometry_example
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf/geometry-labels-prefs.pdf")
 endif()
