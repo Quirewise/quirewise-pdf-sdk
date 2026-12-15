@@ -11,6 +11,36 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "pdf_render_lexer.h"
+
+#if defined(__GNUC__) && !defined(_WIN32)
+#define QW_PDF_RENDER_LOCAL __attribute__((visibility("hidden")))
+#else
+#define QW_PDF_RENDER_LOCAL
+#endif
+
+#define QW_PDF_MAX_OPS ((size_t)1000000u)
+
+#include "pdf_render_lexer.h"
+
+#if defined(__GNUC__) && !defined(_WIN32)
+#define QW_PDF_RENDER_LOCAL __attribute__((visibility("hidden")))
+#else
+#define QW_PDF_RENDER_LOCAL
+#endif
+
+#define QW_PDF_MAX_OPS ((size_t)1000000u)
+
+#include "pdf_render_lexer.h"
+
+#if defined(__GNUC__) && !defined(_WIN32)
+#define QW_PDF_RENDER_LOCAL __attribute__((visibility("hidden")))
+#else
+#define QW_PDF_RENDER_LOCAL
+#endif
+
+#define QW_PDF_MAX_OPS ((size_t)1000000u)
+
 #define QW_PDF_MAX_DEPTH 64u
 #define QW_PDF_MAX_OPERANDS 64u
 
@@ -115,5 +145,80 @@ void qw_pdf_emit_annotations(QwPdfInterpreter *interpreter, QwPdfViewDoc *doc,
                              size_t index);
 void qw_pdf_emit_annotations_for_purpose(QwPdfInterpreter *interpreter,
                                          QwPdfViewDoc *doc, size_t index);
+
+/* Cancellation polling shared by the interpreter and text units. */
+QW_PDF_RENDER_LOCAL int qw_pdf_poll_cancel(QwPdfInterpreter *interpreter);
+
+/* Text operators invoked by the stream interpreter. */
+QW_PDF_RENDER_LOCAL void qw_pdf_show_token(QwPdfInterpreter *interpreter,
+                                           QwPdfToken *token);
+QW_PDF_RENDER_LOCAL void qw_pdf_show_array(QwPdfInterpreter *interpreter,
+                                           QwPdfLexer array);
+
+/* Shading, mesh and pattern painters invoked by the stream interpreter. */
+QW_PDF_RENDER_LOCAL int qw_pdf_emit_ramp(QwPdfInterpreter *interpreter,
+                                         const QwPdfViewShading *shading,
+                                         uint32_t *out_index);
+QW_PDF_RENDER_LOCAL void qw_pdf_emit_mesh(QwPdfInterpreter *interpreter,
+                                          const char *name);
+QW_PDF_RENDER_LOCAL int qw_pdf_blend_mode_from_name(const char *name);
+QW_PDF_RENDER_LOCAL void qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
+                                             const char *name,
+                                             const double *color,
+                                             size_t color_components);
+QW_PDF_RENDER_LOCAL void qw_pdf_paint_color_to_rgb(const double *color,
+                                                   size_t components,
+                                                   double rgb[3]);
+
+/* Cancellation polling shared by the interpreter and text units. */
+QW_PDF_RENDER_LOCAL int qw_pdf_poll_cancel(QwPdfInterpreter *interpreter);
+
+/* Text operators invoked by the stream interpreter. */
+QW_PDF_RENDER_LOCAL void qw_pdf_show_token(QwPdfInterpreter *interpreter,
+                                           QwPdfToken *token);
+QW_PDF_RENDER_LOCAL void qw_pdf_show_array(QwPdfInterpreter *interpreter,
+                                           QwPdfLexer array);
+
+/* Shading, mesh and pattern painters invoked by the stream interpreter. */
+QW_PDF_RENDER_LOCAL int qw_pdf_emit_ramp(QwPdfInterpreter *interpreter,
+                                         const QwPdfViewShading *shading,
+                                         uint32_t *out_index);
+QW_PDF_RENDER_LOCAL void qw_pdf_emit_mesh(QwPdfInterpreter *interpreter,
+                                          const char *name);
+QW_PDF_RENDER_LOCAL int qw_pdf_blend_mode_from_name(const char *name);
+QW_PDF_RENDER_LOCAL void qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
+                                             const char *name,
+                                             const double *color,
+                                             size_t color_components);
+QW_PDF_RENDER_LOCAL void qw_pdf_paint_color_to_rgb(const double *color,
+                                                   size_t components,
+                                                   double rgb[3]);
+
+/* Graphics primitives shared by the interpreter and paint units. */
+QW_PDF_RENDER_LOCAL QwPdfRenderMatrix qw_pdf_identity(void);
+
+/* Cancellation polling shared by the interpreter and text units. */
+QW_PDF_RENDER_LOCAL int qw_pdf_poll_cancel(QwPdfInterpreter *interpreter);
+
+/* Text operators invoked by the stream interpreter. */
+QW_PDF_RENDER_LOCAL void qw_pdf_show_token(QwPdfInterpreter *interpreter,
+                                           QwPdfToken *token);
+QW_PDF_RENDER_LOCAL void qw_pdf_show_array(QwPdfInterpreter *interpreter,
+                                           QwPdfLexer array);
+
+/* Shading, mesh and pattern painters invoked by the stream interpreter. */
+QW_PDF_RENDER_LOCAL int qw_pdf_emit_ramp(QwPdfInterpreter *interpreter,
+                                         const QwPdfViewShading *shading,
+                                         uint32_t *out_index);
+QW_PDF_RENDER_LOCAL void qw_pdf_emit_mesh(QwPdfInterpreter *interpreter,
+                                          const char *name);
+QW_PDF_RENDER_LOCAL int qw_pdf_blend_mode_from_name(const char *name);
+QW_PDF_RENDER_LOCAL void qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
+                                             const char *name,
+                                             const double *color,
+                                             size_t color_components);
+QW_PDF_RENDER_LOCAL void qw_pdf_paint_color_to_rgb(const double *color,
+                                                   size_t components,
+                                                   double rgb[3]);
 
 #endif /* QUIREWISE_PDF_RENDER_INTERNAL_H */

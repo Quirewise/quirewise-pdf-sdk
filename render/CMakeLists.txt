@@ -51,6 +51,8 @@ endif()
 
 add_library(quirewise_pdf_render ${QW_LIBRARY_TYPE}
     src/pdf_render.c
+    src/pdf_render_paint.c
+    src/pdf_render_text.c
     src/pdf_render_annotations.c
     src/pdf_render_lexer.c
     src/pdf_render_cancel.c)

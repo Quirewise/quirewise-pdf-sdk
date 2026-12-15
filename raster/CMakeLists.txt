@@ -46,6 +46,13 @@ if(NOT TARGET Quirewise::Jpeg)
         find_package(QuirewiseJpeg CONFIG REQUIRED)
     endif()
 endif()
+if(NOT TARGET Quirewise::Jbig2)
+    if(QUIREWISE_JBIG2_SOURCE_DIR)
+        add_subdirectory("${QUIREWISE_JBIG2_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-jbig2")
+    else()
+        find_package(QuirewiseJbig2 CONFIG REQUIRED)
+    endif()
+endif()
 if(NOT TARGET Quirewise::Pdf)
     if(QUIREWISE_PDF_SOURCE_DIR)
         add_subdirectory("${QUIREWISE_PDF_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-pdf")
@@ -70,6 +77,10 @@ endif()
 
 add_library(quirewise_pdf_raster ${QW_LIBRARY_TYPE}
     src/pdf_raster.c
+    src/pdf_raster_color.c
+    src/pdf_raster_path.c
+    src/pdf_raster_paint.c
+    src/pdf_glyph_paint.c
     src/pdf_raster_diag.c
     src/pdf_raster_entry.c
     src/pdf_raster_plan.c
@@ -84,7 +95,8 @@ set_target_properties(quirewise_pdf_raster PROPERTIES
     C_STANDARD_REQUIRED ON)
 target_link_libraries(quirewise_pdf_raster
     PUBLIC Quirewise::Types Quirewise::Core Quirewise::Jpeg
-           Quirewise::Jp2 Quirewise::Pdf Quirewise::PdfView Quirewise::PdfRender)
+           Quirewise::Jp2 Quirewise::Jbig2 Quirewise::Pdf Quirewise::PdfView
+           Quirewise::PdfRender)
 target_compile_features(quirewise_pdf_raster PUBLIC c_std_11)
 target_include_directories(quirewise_pdf_raster
     PUBLIC
@@ -181,6 +193,27 @@ if(BUILD_TESTING)
     add_test(NAME quirewise_pdf_raster_test COMMAND quirewise_pdf_raster_test)
     set_tests_properties(quirewise_pdf_raster_test PROPERTIES
         ENVIRONMENT "QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_raster_layers_test
+        tests/pdf_raster_layers_test.c)
+    target_compile_features(quirewise_pdf_raster_layers_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_raster_layers_test PRIVATE
+        Quirewise::PdfRaster)
+    if(WIN32)
+        # GetProcessMemoryInfo: the render-memory regression reads private bytes.
+        target_link_libraries(quirewise_pdf_raster_layers_test PRIVATE psapi)
+    endif()
+    if(MSVC)
+        target_compile_options(quirewise_pdf_raster_layers_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_raster_layers_test PRIVATE
+            -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_raster_layers_test
+        COMMAND quirewise_pdf_raster_layers_test)
+    set_tests_properties(quirewise_pdf_raster_layers_test PROPERTIES
+        ENVIRONMENT "QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
     add_executable(quirewise_pdf_raster_diagnostics_test
         tests/pdf_raster_diagnostics_test.c)
     target_compile_features(quirewise_pdf_raster_diagnostics_test PRIVATE c_std_11)
@@ -279,6 +312,22 @@ if(BUILD_TESTING)
     add_test(NAME quirewise_pdf_raster_type1_test
         COMMAND quirewise_pdf_raster_type1_test)
     set_tests_properties(quirewise_pdf_raster_type1_test PROPERTIES
+        ENVIRONMENT "QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_raster_font_test
+        tests/pdf_raster_font_test.c)
+    target_compile_features(quirewise_pdf_raster_font_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_raster_font_test PRIVATE
+        Quirewise::PdfRaster)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_raster_font_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_raster_font_test PRIVATE
+            -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_raster_font_test
+        COMMAND quirewise_pdf_raster_font_test)
+    set_tests_properties(quirewise_pdf_raster_font_test PROPERTIES
         ENVIRONMENT "QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
     if(TARGET pdfrasterdump)
         find_package(Python3 COMPONENTS Interpreter QUIET)

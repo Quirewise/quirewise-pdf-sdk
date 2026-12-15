@@ -44,6 +44,13 @@ endif()
 
 add_library(quirewise_pdf_view ${QW_LIBRARY_TYPE}
     src/pdf_view.c
+    src/pdf_glyph_map.c
+    src/pdf_view_color.c
+    src/pdf_view_images.c
+    src/pdf_view_fonts.c
+    src/pdf_view_draw.c
+    src/pdf_view_page.c
+    src/pdf_view_navigation.c
     src/pdf_view_security.c
     src/pdf_view_annotations.c
     src/pdf_view_oc.c
@@ -115,6 +122,20 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME quirewise_pdf_view_test COMMAND quirewise_pdf_view_test)
     set_tests_properties(quirewise_pdf_view_test PROPERTIES
+        ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_view_resources_test
+        tests/pdf_view_resources_test.c)
+    target_compile_features(quirewise_pdf_view_resources_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_view_resources_test PRIVATE Quirewise::PdfView)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_view_resources_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_view_resources_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_view_resources_test
+        COMMAND quirewise_pdf_view_resources_test)
+    set_tests_properties(quirewise_pdf_view_resources_test PROPERTIES
         ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
 
     add_executable(quirewise_pdf_view_security_test

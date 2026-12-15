@@ -483,8 +483,9 @@ class RasterCoverage {
   final bool truncation;
 
   /// 原生构建声明：显示列表中被它整体拒绝应用的操作都已计入
-  /// `Raster.opsSkipped`。不包含逐字形轮廓提取失败、空字形（空格/.notdef）、
-  /// 内存分配失败或 render 层在生成显示列表前的省略。
+  /// `Raster.opsSkipped`，包括没有可用字体程序/字形表的文本 op（未内嵌字体等）。
+  /// 不包含逐字形轮廓提取失败、空字形（空格/.notdef）、内存分配失败或 render
+  /// 层在生成显示列表前的省略。
   final bool completeAccounting;
 
   bool get coversRasterAccounting =>
@@ -530,7 +531,7 @@ enum RasterCompleteness {
 /// 已知的缺失原因（当前原生接口只能区分到这一粒度）。
 enum RasterGap {
   /// 一个或多个显示列表操作未应用：未知操作类型、编码图像解码失败，
-  /// 或文本/字体表索引越界（含软遮罩组内）。
+  /// 或没有可用字体程序/字形表的文本 op（含软遮罩组内）。
   skippedOperations,
 
   /// 像素预算裁掉了图像底部的行，剩余位图是部分结果。

@@ -33,10 +33,14 @@ be uploaded as a texture or written as PNG by a host.
 - 加密句柄：`ERR_SECURITY`。
 
 `ops_skipped` 统计光栅器整体未应用的显示列表操作：未知 op kind、编码图像解码
-失败、不支持的图像负载，以及文本/字体表索引越界（含软遮罩组内）。逐字形轮廓
-提取失败、空字形、分配失败与 render 层省略不计入；各构建声明的覆盖范围见
-`pdf_raster.h` 的 `QW_PDF_RASTER_DIAG_*` 与 `qw_pdf_raster_diagnostic_coverage()`。
-文本、图像、描边、径向渐变、网格阴影与透明组均已实现。
+失败、不支持的图像负载，以及没有可用字体程序/字形表的文本 op（例如未内嵌字体：
+view 不提供字体程序，render 仍保留 TEXT op，但 `font_index` 无效或
+`glyph_count == 0`；含软遮罩组内）。每个这样的 TEXT op 计 1，而不是每缺一个
+字形计 1。逐字形轮廓提取失败、空字形、分配失败与 render 层省略不计入；各构建
+声明的覆盖范围见 `pdf_raster.h` 的 `QW_PDF_RASTER_DIAG_*` 与
+`qw_pdf_raster_diagnostic_coverage()`。该计数是发现漏绘的必要信号，但不能单独
+证明输出完整：已有字形中个别缺少的 glyph id、被裁剪或透明覆盖的内容仍可能不
+增加计数。文本、图像、描边、径向渐变、网格阴影与透明组均已实现。
 
 ## 缩略图
 

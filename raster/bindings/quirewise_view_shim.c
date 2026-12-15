@@ -392,7 +392,8 @@ QWV_API void qwv_free_pixels(void *pixels) {
  *   bit 0 operations        ops_skipped 统计未应用的显示列表操作
  *   bit 1 image_decode      编码图像解码失败计入 ops_skipped
  *   bit 2 truncation        truncated 为 1 表示像素预算裁掉了行
- *   bit 3 complete_accounting 本构建对上述阶段的缺失计数完整（不含分配失败）
+ *   bit 3 complete_accounting 本构建对上述阶段的缺失计数完整（含无可用字体/
+ *                            字形表的文本 op；不含分配失败与逐字形轮廓失败）
  */
 /*
  * Unified report for qwv_raster_page_report() and qwv_raster_page_ex().

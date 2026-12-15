@@ -1,0 +1,339 @@
+/*
+ * PDF raster paint: axial/radial shading, Gouraud meshes and stroked paths.
+ */
+
+#include "quirewise/pdf_raster/pdf_raster.h"
+#include "pdf_raster_private.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+
+static void qw_raster_ramp_color(const QwPdfDisplayList *list,
+                                 uint32_t ramp_index, double t,
+                                 double rgb[3]) {
+    if (ramp_index < list->ramp_count) {
+        const QwPdfRenderRamp *ramp = &list->ramps[ramp_index];
+        size_t stop = 0u;
+        while (stop + 1u < ramp->stop_count) {
+            const QwPdfRenderStop *a = &list->stops[ramp->first_stop + stop];
+            const QwPdfRenderStop *b =
+                &list->stops[ramp->first_stop + stop + 1u];
+            if (t <= b->t) {
+                double span = b->t - a->t;
+                double k = span > 0.0 ? (t - a->t) / span : 0.0;
+                rgb[0] = a->r + (b->r - a->r) * k;
+                rgb[1] = a->g + (b->g - a->g) * k;
+                rgb[2] = a->b + (b->b - a->b) * k;
+                return;
+            }
+            ++stop;
+        }
+        {
+            const QwPdfRenderStop *last =
+                &list->stops[ramp->first_stop + ramp->stop_count - 1u];
+            rgb[0] = last->r;
+            rgb[1] = last->g;
+            rgb[2] = last->b;
+        }
+    }
+}
+
+void qw_raster_axial(RasterCtx *ctx, const QwPdfRenderOp *op,
+                            const QwPdfDisplayList *list) {
+    const QwPdfRenderOp *s = op;
+    double x0, y0, x1, y1;
+    double dx, dy, len2;
+    int x;
+    int y;
+    size_t i;
+
+    qw_raster_point(ctx, &op->ctm, s->data.shading.x0, s->data.shading.y0,
+                    &x0, &y0);
+    qw_raster_point(ctx, &op->ctm, s->data.shading.x1, s->data.shading.y1,
+                    &x1, &y1);
+    dx = x1 - x0;
+    dy = y1 - y0;
+    len2 = dx * dx + dy * dy;
+    if (len2 <= 0.0) {
+        return;
+    }
+    for (y = 0; y < ctx->height; ++y) {
+        if (qw_raster_cancelled(ctx)) break;
+        for (x = 0; x < ctx->width; ++x) {
+            double t = ((x + 0.5 - x0) * dx + (y + 0.5 - y0) * dy) / len2;
+            double rgb[3];
+            if (ctx->clip != NULL &&
+                ctx->clip[(size_t)y * (size_t)ctx->width + (size_t)x] == 0u) {
+                continue;
+            }
+            if (t < 0.0) {
+                if (!s->data.shading.extend0) continue;
+                t = 0.0;
+            }
+            if (t > 1.0) {
+                if (!s->data.shading.extend1) continue;
+                t = 1.0;
+            }
+            if (s->data.shading.ramp_index < list->ramp_count) {
+                qw_raster_ramp_color(list, s->data.shading.ramp_index, t, rgb);
+            } else {
+                rgb[0] = s->data.shading.r0 + (s->data.shading.r1 - s->data.shading.r0) * t;
+                rgb[1] = s->data.shading.g0 + (s->data.shading.g1 - s->data.shading.g0) * t;
+                rgb[2] = s->data.shading.b0 + (s->data.shading.b1 - s->data.shading.b0) * t;
+            }
+            qw_raster_blend(ctx, x, y, rgb,
+                                (int)(255.0 * ctx->fill_alpha));
+        }
+    }
+    (void)i;
+}
+
+void qw_raster_stroke(RasterCtx *ctx, const QwPdfRenderOp *op) {
+    double scale_x;
+    double half_width;
+    double min_x, max_x, min_y, max_y;
+    size_t i;
+
+    if (ctx->path_count < 2u) {
+        return;
+    }
+    scale_x = sqrt(fabs(op->ctm.a * op->ctm.d - op->ctm.b * op->ctm.c));
+    half_width = 0.5 * ctx->line_width * ctx->scale * scale_x;
+    if (half_width < 0.5) {
+        half_width = 0.5;
+    }
+    for (i = 0u; i + 1u < ctx->path_count; ++i) {
+        double ax, ay, bx, by;
+        double dx, dy;
+        double length2;
+        int left, right, top, bottom;
+        int x, y;
+
+        if (ctx->path[i + 1u].move) continue;
+        qw_raster_point(ctx, &op->ctm, ctx->path[i].x, ctx->path[i].y, &ax,
+                        &ay);
+        qw_raster_point(ctx, &op->ctm, ctx->path[i + 1u].x,
+                        ctx->path[i + 1u].y, &bx, &by);
+        dx = bx - ax;
+        dy = by - ay;
+        length2 = dx * dx + dy * dy;
+        min_x = fmin(ax, bx) - half_width - 1.0;
+        max_x = fmax(ax, bx) + half_width + 1.0;
+        min_y = fmin(ay, by) - half_width - 1.0;
+        max_y = fmax(ay, by) + half_width + 1.0;
+        left = (int)floor(min_x);
+        right = (int)ceil(max_x);
+        top = (int)floor(min_y);
+        bottom = (int)ceil(max_y);
+        if (left < 0) left = 0;
+        if (top < 0) top = 0;
+        if (right > ctx->width) right = ctx->width;
+        if (bottom > ctx->height) bottom = ctx->height;
+        for (y = top; y < bottom; ++y) {
+            if (qw_raster_cancelled(ctx)) break;
+            for (x = left; x < right; ++x) {
+                double px = x + 0.5;
+                double py = y + 0.5;
+                double t = 0.0;
+                double cx;
+                double cy;
+                double distance;
+                if (length2 > 0.0) {
+                    t = ((px - ax) * dx + (py - ay) * dy) / length2;
+                    if (t < 0.0) t = 0.0;
+                    if (t > 1.0) t = 1.0;
+                }
+                cx = ax + t * dx;
+                cy = ay + t * dy;
+                distance = sqrt((px - cx) * (px - cx) +
+                                (py - cy) * (py - cy));
+                if (distance <= half_width) {
+                    qw_raster_blend(ctx, x, y, ctx->stroke,
+                                    (int)(255.0 * ctx->stroke_alpha));
+                }
+            }
+        }
+    }
+}
+
+void qw_raster_radial(RasterCtx *ctx, const QwPdfRenderOp *op,
+                             const QwPdfDisplayList *list) {
+    double cx0, cy0, cx1, cy1;
+    double radius_scale;
+    double r0, r1;
+    double dx, dy;
+    double quadratic_a, quadratic_b, quadratic_c;
+    int left, right, top, bottom;
+    int x, y;
+    int has_ramp = op->data.shading_radial.ramp_index < list->ramp_count;
+
+    qw_raster_point(ctx, &op->ctm, op->data.shading_radial.x0,
+                    op->data.shading_radial.y0, &cx0, &cy0);
+    qw_raster_point(ctx, &op->ctm, op->data.shading_radial.x1,
+                    op->data.shading_radial.y1, &cx1, &cy1);
+    radius_scale = ctx->scale * sqrt(fabs(op->ctm.a * op->ctm.d -
+                                          op->ctm.b * op->ctm.c));
+    r0 = op->data.shading_radial.radius0 * radius_scale;
+    r1 = op->data.shading_radial.radius1 * radius_scale;
+    dx = cx1 - cx0;
+    dy = cy1 - cy0;
+    quadratic_a = dx * dx + dy * dy - (r1 - r0) * (r1 - r0);
+    left = (int)floor(fmin(cx0 - r0, cx1 - r1));
+    right = (int)ceil(fmax(cx0 + r0, cx1 + r1));
+    top = (int)floor(fmin(cy0 - r0, cy1 - r1));
+    bottom = (int)ceil(fmax(cy0 + r0, cy1 + r1));
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (right > ctx->width) right = ctx->width;
+    if (bottom > ctx->height) bottom = ctx->height;
+    for (y = top; y < bottom; ++y) {
+        if (qw_raster_cancelled(ctx)) break;
+        for (x = left; x < right; ++x) {
+            double px = x + 0.5 - cx0;
+            double py = y + 0.5 - cy0;
+            double t;
+            double rgb[3];
+            quadratic_b = -2.0 * (px * dx + py * dy + r0 * (r1 - r0));
+            quadratic_c = px * px + py * py - r0 * r0;
+            if (fabs(quadratic_a) < 1e-9) {
+                t = fabs(quadratic_b) > 1e-9 ? -quadratic_c / quadratic_b
+                                             : -1.0;
+            } else {
+                double disc = quadratic_b * quadratic_b -
+                              4.0 * quadratic_a * quadratic_c;
+                double sqrt_disc;
+                if (disc < 0.0) {
+                    continue;
+                }
+                sqrt_disc = sqrt(disc);
+                t = (-quadratic_b - sqrt_disc) / (2.0 * quadratic_a);
+                if (t < 0.0 || t > 1.0) {
+                    double t2 = (-quadratic_b + sqrt_disc) /
+                                (2.0 * quadratic_a);
+                    if (t2 >= 0.0 && t2 <= 1.0) {
+                        t = t2;
+                    }
+                }
+            }
+            if (t < 0.0) {
+                if (!op->data.shading_radial.extend0) continue;
+                t = 0.0;
+            }
+            if (t > 1.0) {
+                if (!op->data.shading_radial.extend1) continue;
+                t = 1.0;
+            }
+            if (ctx->clip != NULL &&
+                ctx->clip[(size_t)y * (size_t)ctx->width + (size_t)x] == 0u) {
+                continue;
+            }
+            if (has_ramp) {
+                qw_raster_ramp_color(list, op->data.shading_radial.ramp_index,
+                                     t, rgb);
+            } else {
+                rgb[0] = op->data.shading_radial.r0 +
+                         (op->data.shading_radial.r1 -
+                          op->data.shading_radial.r0) * t;
+                rgb[1] = op->data.shading_radial.g0 +
+                         (op->data.shading_radial.g1 -
+                          op->data.shading_radial.g0) * t;
+                rgb[2] = op->data.shading_radial.b0 +
+                         (op->data.shading_radial.b1 -
+                          op->data.shading_radial.b0) * t;
+            }
+            qw_raster_blend(ctx, x, y, rgb,
+                                (int)(255.0 * ctx->fill_alpha));
+        }
+    }
+}
+
+typedef struct RasterMeshPoint {
+    double x;
+    double y;
+    double r;
+    double g;
+    double b;
+} RasterMeshPoint;
+
+void qw_raster_mesh(RasterCtx *ctx, const QwPdfRenderOp *op,
+                           const QwPdfDisplayList *list) {
+    uint32_t first = op->data.mesh.first_triangle;
+    uint32_t count = op->data.mesh.triangle_count;
+    uint32_t first_vertex = op->data.mesh.first_vertex;
+    uint32_t i;
+
+    for (i = 0u; i < count; ++i) {
+        if (qw_raster_cancelled(ctx)) break;
+        const QwPdfRenderMeshTriangle *triangle =
+            &list->mesh_triangles[first + i];
+        RasterMeshPoint p[3];
+        uint32_t k;
+        double min_x, max_x, min_y, max_y;
+        double area;
+        int left, right, top, bottom;
+        int x, y;
+
+        if (triangle->v0 >= list->mesh_vertex_count ||
+            triangle->v1 >= list->mesh_vertex_count ||
+            triangle->v2 >= list->mesh_vertex_count) {
+            continue;
+        }
+        for (k = 0u; k < 3u; ++k) {
+            const QwPdfRenderMeshVertex *v =
+                &list->mesh_vertices[first_vertex +
+                                     (k == 0u ? triangle->v0
+                                              : (k == 1u ? triangle->v1
+                                                         : triangle->v2))];
+            qw_raster_point(ctx, &op->ctm, v->x, v->y, &p[k].x, &p[k].y);
+            p[k].r = v->r;
+            p[k].g = v->g;
+            p[k].b = v->b;
+        }
+        area = (p[1].x - p[0].x) * (p[2].y - p[0].y) -
+               (p[2].x - p[0].x) * (p[1].y - p[0].y);
+        if (fabs(area) < 1e-9) {
+            continue;
+        }
+        min_x = fmin(p[0].x, fmin(p[1].x, p[2].x));
+        max_x = fmax(p[0].x, fmax(p[1].x, p[2].x));
+        min_y = fmin(p[0].y, fmin(p[1].y, p[2].y));
+        max_y = fmax(p[0].y, fmax(p[1].y, p[2].y));
+        left = (int)floor(min_x);
+        right = (int)ceil(max_x);
+        top = (int)floor(min_y);
+        bottom = (int)ceil(max_y);
+        if (left < 0) left = 0;
+        if (top < 0) top = 0;
+        if (right > ctx->width) right = ctx->width;
+        if (bottom > ctx->height) bottom = ctx->height;
+        for (y = top; y < bottom; ++y) {
+            if (qw_raster_cancelled(ctx)) break;
+            for (x = left; x < right; ++x) {
+                double px = x + 0.5;
+                double py = y + 0.5;
+                double w0 = (p[1].x - px) * (p[2].y - py) -
+                            (p[2].x - px) * (p[1].y - py);
+                double w1 = (p[2].x - px) * (p[0].y - py) -
+                            (p[0].x - px) * (p[2].y - py);
+                double w2 = (p[0].x - px) * (p[1].y - py) -
+                            (p[1].x - px) * (p[0].y - py);
+                double rgb[3];
+                if (area > 0.0) {
+                    if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0) continue;
+                } else {
+                    if (w0 > 0.0 || w1 > 0.0 || w2 > 0.0) continue;
+                }
+                w0 /= area;
+                w1 /= area;
+                w2 /= area;
+                rgb[0] = w0 * p[0].r + w1 * p[1].r + w2 * p[2].r;
+                rgb[1] = w0 * p[0].g + w1 * p[1].g + w2 * p[2].g;
+                rgb[2] = w0 * p[0].b + w1 * p[1].b + w2 * p[2].b;
+                qw_raster_blend(ctx, x, y, rgb,
+                                (int)(255.0 * ctx->fill_alpha));
+            }
+        }
+    }
+}

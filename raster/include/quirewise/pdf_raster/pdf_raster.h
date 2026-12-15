@@ -49,7 +49,8 @@ typedef struct QwPdfRasterImage {
     int height;
     size_t bytes;
     size_t ops_applied;
-    size_t ops_skipped;
+    size_t ops_skipped;     /* unknown ops, undecodable images, and text ops
+                             * without a usable font program or glyph table */
     int truncated;          /* 1 when the budget clipped the extent */
 } QwPdfRasterImage;
 
@@ -63,11 +64,14 @@ typedef struct QwPdfRasterImage {
  *
  * QW_PDF_RASTER_DIAG_COMPLETE_ACCOUNTING means every display-list operation
  * this rasterizer wholly declines to apply (unknown op kinds, unsupported or
- * failed image payloads, and text/font/glyph table index overflows, including
- * inside soft-mask groups) is included in QwPdfRasterImage.ops_skipped. It
- * does NOT cover glyph-level outline failures or empty glyphs (spaces, .notdef),
- * allocation failures, or content the renderer omits before producing the
- * display list. It does not mean every PDF feature is supported.
+ * failed image payloads, and TEXT ops without a usable font program or glyph
+ * table: an invalid font index, an empty glyph table or an out-of-range glyph
+ * slice, including inside soft-mask groups) is included in
+ * QwPdfRasterImage.ops_skipped. Each such TEXT op counts once, not once per
+ * missing glyph. It does NOT cover glyph-level outline failures or empty
+ * glyphs (spaces, .notdef), allocation failures, or content the renderer
+ * omits before producing the display list. It does not mean every PDF feature
+ * is supported.
  */
 #define QW_PDF_RASTER_DIAG_OPERATIONS 1u
 #define QW_PDF_RASTER_DIAG_IMAGE_DECODE 2u

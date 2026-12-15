@@ -87,7 +87,7 @@ raster.diagnostics?.needsAppearances;   // /AcroForm /NeedAppearances
 | 显示列表中出现未知 op kind | 是 | `opsSkipped + 1` |
 | JPEG / JPEG 2000 / JBIG2 解码失败 | 是 | `opsSkipped + 1`，PDF 仍可打开 |
 | 不支持的图像 media type、原始样本不足、图像表索引非法 | 是 | `opsSkipped + 1` |
-| 文本 / 字体表索引越界或片元越界 | 是 | `opsSkipped + 1` |
+| 没有可用字体程序/字形表的文本 op（未内嵌字体、字体索引无效、字形表为空或片元越界） | 是 | 每个 TEXT op `opsSkipped + 1`（不是每缺一个字计 1） |
 | 软遮罩等内容组内的上述跳过 | 是 | 汇总到页面的 `opsSkipped` |
 | 应绘制但缺可用 `/AP /N` 的注释/表单控件（purpose 路径） | 是（U03 字段） | `missingAppearances`/`missingWidgets`，`flags & INCOMPLETE` |
 | `/NeedAppearances` 为真但未确认缺失 | 单独出现不得判 `complete` | `needsAppearances`，完整性至多 `unknown` |
@@ -99,9 +99,9 @@ raster.diagnostics?.needsAppearances;   // /AcroForm /NeedAppearances
 | 取消 | 取消是错误而非部分结果 | `-12` → `canceled`，无像素；报告清零 |
 
 `completeAccounting` 仅承诺：本光栅器整体拒绝应用的显示列表操作（未知 op、
-图像负载失败、文本/字体表索引越界，含软遮罩组内）都已计入 `opsSkipped`。
-不承诺 PDF 全特性支持，也不包含逐字形轮廓失败、空字形、分配失败和渲染层
-之前的省略。
+图像负载失败、没有可用字体程序/字形表的文本 op，含软遮罩组内）都已计入
+`opsSkipped`。每个这样的 TEXT op 计 1，而非每缺一个字计 1。不承诺 PDF 全特性
+支持，也不包含逐字形轮廓失败、空字形、分配失败和渲染层之前的省略。
 
 ## 错误映射表
 
