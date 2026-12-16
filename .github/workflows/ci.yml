@@ -29,10 +29,19 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p workspace/libraries
+          lock=workspace/libraries/quirewise-pdf-sdk/native/sources.lock.json
           clone() {
             repo="$1"
             dest="workspace/libraries/$repo"
             if [ -d "$dest" ]; then return 0; fi
+            pin=$(jq -r --arg repo "$repo" '.repos[] | select(.name == $repo) | .commit' "$lock")
+            if [[ -n "$pin" ]]; then
+              [[ "$pin" =~ ^[0-9a-f]{40}$ ]]
+              git init -q "$dest"
+              git -C "$dest" fetch --depth 1 "https://github.com/${OWNER}/$repo.git" "$pin"
+              git -C "$dest" checkout -q --detach "$pin"
+              return 0
+            fi
             if [ -n "${WORKSPACE_TOKEN:-}" ]; then
               if git clone --depth 1 "https://x-access-token:${WORKSPACE_TOKEN}@github.com/${OWNER}/$repo.git" "$dest"; then
                 return 0

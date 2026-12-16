@@ -2,6 +2,7 @@ name: Dart and shared libraries
 on:
   push:
     branches: [main]
+    tags: ['native-v*']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -48,10 +49,60 @@ jobs:
           dart pub get
           dart format --output=none --set-exit-if-changed lib test
           dart analyze
-          dart test -r expanded | tee tests.log
+          # The legacy-only suite runs against the verified ABI 2 binary below.
+          mapfile -d '' -t current < <(find test -name '*_test.dart' ! -path test/legacy_region_test.dart -print0)
+          test "${#current[@]}" -gt 0
+          dart test -r expanded "${current[@]}" | tee tests.log
           if grep -Eq '~[1-9]|Skip:' tests.log; then exit 1; fi
+      - name: Verify the legacy ABI 2 region fallback
+        working-directory: bindings/dart
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUIREWISE_EXPECT_LEGACY: '1'
+          QUIREWISE_DLL: ${{ github.workspace }}/legacy/${{ matrix.file }}
+        run: |
+          set -euo pipefail
+          gh release download native-v0.2.5 --pattern '${{ matrix.file }}' --dir ../../legacy
+          case '${{ matrix.file }}' in
+            quirewise.dll) hash=754f4ecb74ed2ceb66377e1dd7bbbea7c186873981ece9e6d298d1efe89c2688 ;;
+            libquirewise.so) hash=ce06771cdebc6697b7960d030f6d327eb6a58ead45aca6689800240448a0cedc ;;
+            *) exit 1 ;;
+          esac
+          echo "$hash  ../../legacy/${{ matrix.file }}" | sha256sum -c -
+          dart test -r expanded test/legacy_region_test.dart | tee legacy.log
+          if grep -Eq '~[1-9]|Skip:' legacy.log; then exit 1; fi
       - uses: actions/upload-artifact@v6
         with:
           name: tested-${{ matrix.file }}
           path: dist/${{ matrix.file }}
           if-no-files-found: error
+  publish:
+    if: startsWith(github.ref, 'refs/tags/native-v') && github.event_name == 'push'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: tested-*
+          merge-multiple: true
+          path: dist
+      - name: Publish the two verified binaries and their checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^native-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sdk="v$(cat VERSION)"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$sdk" --jq .sha)" = "$(git rev-parse HEAD)"
+          (cd dist && sha256sum quirewise.dll libquirewise.so > SHA256SUMS)
+          gh release create "$TAG" --verify-tag --latest=false \
+            --title "Quirewise PDF Native ${TAG#native-v}" \
+            --notes "Windows and Linux x64 · ABI 2 · SDK $sdk. Verify SHA256SUMS and use Dart bindings from the same tag. [Migration guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG/bindings/dart/MIGRATION-0.64.md)" \
+            dist/quirewise.dll dist/libquirewise.so dist/SHA256SUMS
