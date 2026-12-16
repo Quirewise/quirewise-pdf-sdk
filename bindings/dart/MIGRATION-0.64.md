@@ -178,11 +178,14 @@ abstract class DocumentSource {
    缺失外观诊断。默认 `RasterPurpose.legacy` 保持历史阅读绘制，不产生 U03
    缺失外观诊断。成功 PRINT 渲染**不代表**获得打印授权。
 3. **诊断**：读取 `raster.diagnostics` / `raster.completeness`：
-   - `opsSkipped > 0`、`truncated == true`、`missingAppearances > 0` 或
-     `missingWidgets > 0` → `incomplete`；
+   - `opsSkipped > 0`（未知操作、编码图像解码失败，或没有可用字体程序/字形表
+     的 TEXT op，如未内嵌字体）、`truncated == true`、`missingAppearances > 0`
+     或 `missingWidgets > 0` → `incomplete`；
    - 仅 `needsAppearances == true` → 至多 `unknown`；
    - `complete` 只表示本报告覆盖的光栅阶段没有已知缺失，**不代表 PDF 全部
-     特性均受支持**，也不排除渲染层之前的省略或不可用字体。
+     特性均受支持**，也不排除渲染层之前的省略、已有字形中个别缺失的 glyph id
+     或被裁剪/透明覆盖的内容；`opsSkipped > 0` 是发现漏绘的必要信号，不能单独
+     证明输出完整。
    - `opsSkipped == 0` 不能单独证明完整。
 
 ```dart

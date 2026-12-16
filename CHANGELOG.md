@@ -2,7 +2,8 @@
 
 ## 0.64.0 - 2026-12-16
 
-本版本把 U01–U09 与 C 泄漏修复带入发行线，并包含 **Dart 源级破坏性变更**。
+本版本把 U01–U09、F 职责拆分/H 缺字诊断与 C 泄漏修复带入发行线，并包含
+**Dart 源级破坏性变更**。
 C ABI 保持（`qwv` ABI 2、view 33 / render 22 / raster 3），旧 `qwv_*` 符号签名
 与调用约定不变；破坏性变更集中在 Dart 公开 API。完整迁移步骤、前后对照与可运行
 示例见 `bindings/dart/MIGRATION-0.64.md` 与 `bindings/dart/example/migration_064.dart`。
