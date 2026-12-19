@@ -1,9 +1,9 @@
 /*
  * RGBA8 page rasterizer for Quirewise PDF display lists.
  *
- * v1 covers paths (fills, non-zero/even-odd), rectangular clipping and axial
- * gradients. Text, images and mesh shadings are counted as skipped for now;
- * their ops stay in the display list for higher-level consumers.
+ * Paths, glyphs and clipping masks use grayscale area coverage in device
+ * space. Images, shadings and transparency groups are composited into the
+ * same top-down RGBA8 buffer.
  */
 
 #ifndef QUIREWISE_PDF_RASTER_PDF_RASTER_H
@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-#define QUIREWISE_PDF_RASTER_ABI_VERSION 3u
+#define QUIREWISE_PDF_RASTER_ABI_VERSION 4u
 
 typedef struct QwPdfRasterOptions {
     size_t struct_size;     /* sizeof(QwPdfRasterOptions) */
@@ -40,6 +40,24 @@ typedef struct QwPdfRasterOptions {
      * ERR_RESOURCE_LIMIT, 1 renders the top part and marks the image
      * truncated. */
     int allow_truncated;
+    /*
+     * Optional device-aligned band. When set, has_viewport/viewport_* are
+     * ignored and the image covers exactly the integer device rectangle
+     * [device_x0, device_x1) x [device_y0, device_y1) of the full-page raster
+     * at options->scale (top-down pixels, clipped to the page extent). The
+     * extent comes from the device boundaries, not from a display -> user ->
+     * rotated round trip, so a band of a rotated /UserUnit page at a
+     * fractional scale is exactly as tall as requested and produces the same
+     * pixels as the corresponding crop of the full-page render. The legacy
+     * has_viewport path keeps its contract: the extent is
+     * ceil(mapped user extent * UserUnit * scale), which can be one pixel
+     * larger for endpoints that are not display/device aligned.
+     */
+    int has_device_rect;
+    int device_x0;
+    int device_y0;
+    int device_x1;
+    int device_y1;
 } QwPdfRasterOptions;
 
 typedef struct QwPdfRasterImage {
@@ -49,8 +67,12 @@ typedef struct QwPdfRasterImage {
     int height;
     size_t bytes;
     size_t ops_applied;
-    size_t ops_skipped;     /* unknown ops, undecodable images, and text ops
-                             * without a usable font program or glyph table */
+    size_t ops_skipped;     /* unknown ops, undecodable images, and legacy text
+                             * ops without a usable font program or glyph
+                             * table. Text carried by the unified unified layout
+                             * is never counted here; missing glyphs, blanks
+                             * and invisible glyphs are reported by the text
+                             * fields of QwPdfRasterDiagnostics. */
     int truncated;          /* 1 when the budget clipped the extent */
 } QwPdfRasterImage;
 
@@ -64,14 +86,16 @@ typedef struct QwPdfRasterImage {
  *
  * QW_PDF_RASTER_DIAG_COMPLETE_ACCOUNTING means every display-list operation
  * this rasterizer wholly declines to apply (unknown op kinds, unsupported or
- * failed image payloads, and TEXT ops without a usable font program or glyph
- * table: an invalid font index, an empty glyph table or an out-of-range glyph
- * slice, including inside soft-mask groups) is included in
+ * failed image payloads, and legacy TEXT ops without a usable font program or
+ * glyph table: an invalid font index, an empty glyph table or an out-of-range
+ * glyph slice, including inside soft-mask groups) is included in
  * QwPdfRasterImage.ops_skipped. Each such TEXT op counts once, not once per
  * missing glyph. It does NOT cover glyph-level outline failures or empty
  * glyphs (spaces, .notdef), allocation failures, or content the renderer
- * omits before producing the display list. It does not mean every PDF feature
- * is supported.
+ * omits before producing the display list. Text resolved through the unified
+ * unified layout is instead reported by the text_* fields below: a text op that
+ * draws some glyphs and lacks others is not a skipped operation. It does not
+ * mean every PDF feature is supported.
  */
 #define QW_PDF_RASTER_DIAG_OPERATIONS 1u
 #define QW_PDF_RASTER_DIAG_IMAGE_DECODE 2u
@@ -88,6 +112,7 @@ typedef struct QwPdfRasterImage {
 #define QW_PDF_RASTER_DIAG_FLAG_PURPOSE_APPLIED 1u
 #define QW_PDF_RASTER_DIAG_FLAG_INCOMPLETE 2u
 #define QW_PDF_RASTER_DIAG_FLAG_NEEDS_APPEARANCES 4u
+#define QW_PDF_RASTER_DIAG_FLAG_TEXT_LAYOUT 8u /* unified layout text was applied */
 
 typedef struct QwPdfRasterDiagnostics {
     size_t struct_size;                    /* sizeof(QwPdfRasterDiagnostics) */
@@ -96,6 +121,33 @@ typedef struct QwPdfRasterDiagnostics {
     size_t annotations_missing_appearance; /* paint but no usable /AP /N */
     size_t widgets_missing_appearance;     /* Widget subset above */
     int needs_appearances;                 /* /AcroForm /NeedAppearances */
+    /*
+     * Text completeness. These counts come from the unified unified layout and the
+     * font resolution of every glyph; they are filled by
+     * qw_pdf_raster_page_for_purpose() (zero for legacy text ops, Type 3
+     * CharProcs, annotation appearances and pattern tiles, which keep the
+     * legacy path). A mapped glyph is not necessarily visible: Tr 3/7 are
+     * counted as invisible, never as missing. A text op may draw its valid
+     * glyphs and still report missing ones; text_ops_with_missing counts such
+     * operations. missings are real glyph gaps (no Unicode/symbol mapping or
+     * no available glyph); unknown covers opaque embedded programs and
+     * unresolved fonts and is not a missing-glyph count.
+     */
+    size_t text_clusters_total;
+    size_t text_clusters_invisible;   /* layout INVISIBLE (Tr 3/7) */
+    size_t text_clusters_blank;       /* whitespace clusters */
+    size_t text_clusters_semantic_only; /* glyphless SEMANTIC_ONLY (not drawn) */
+    size_t text_clusters_unknown_visibility;
+    size_t text_glyphs_total;
+    size_t text_glyphs_drawn;          /* resolved to a face/self outline and painted */
+    size_t text_glyphs_substituted;    /* drawn through a substitute/fallback face */
+    size_t text_glyphs_missing;        /* missing_unmapped + missing_no_glyph */
+    size_t text_missing_unmapped;
+    size_t text_missing_no_glyph;
+    size_t text_glyphs_unmapped;       /* no Unicode mapping (may still be drawn) */
+    size_t text_glyphs_unknown;        /* opaque/unresolved, not missing */
+    size_t text_ops_with_missing;      /* text ops that drew and missed glyphs */
+    size_t text_ops_with_substitution; /* text ops with a substitute/fallback glyph */
 } QwPdfRasterDiagnostics;
 
 /* Fills options with the defaults above. */

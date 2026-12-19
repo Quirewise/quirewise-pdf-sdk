@@ -2,17 +2,15 @@
  * Copyright 2026 LumaLeaf. See ../../native/NOTICE and ../../native/LICENSES/MIT.txt.
  */
 /*
- * Quirewise PDF shared library.
+ * Quirewise PDF shared library: document, font policy, geometry, page
+ * analysis, raster and cancellation (qwv ABI 3).
  *
- * Quirewise 的静态库在 Windows 上不导出符号（QW_API 为空），所以直接把它编成
- * DLL 会得到一个"能加载但没有导出"的空壳。这里放一层薄封装：
+ * The Quirewise components are linked as static libraries; this wrapper is the
+ * only dynamic surface. It exports exactly the qwv_* symbols declared in
+ * native/include/quirewise/qwv.h. Text interaction lives in qwv_text.c.
  *
- *   - 所有依赖仍按静态库编译；
- *   - 只导出 qwv_* 这一组稳定名字（我们自己的 ABI）；
- *   - 复杂结构（目录树、页文本）在这里压平成数组，Dart 侧只认 POD。
- *
- * 坐标约定：与 view 层一致，单位为 pt、原点左下、y 向上。
- * 位图：RGBA 小端、无 padding、原点左上。
+ * Every structure carrying a layout gate is validated before any payload field
+ * is read or written; see the header contract. ABI 2 layouts are rejected.
  */
 
 #include <math.h>
@@ -28,139 +26,430 @@
 #include "quirewise/pdf_raster/pdf_raster.h"
 #include "quirewise/pdf_view/pdf_view.h"
 
-/*
- * The public qwv ABI lives in native/include/quirewise/qwv.h and is mirrored
- * by the Dart bindings and the Python verification scripts. Pin the x64
- * layout here so a change to a struct or field order fails the build instead
- * of silently drifting from those mirrors.
- */
-#if UINTPTR_MAX == UINT64_MAX
-_Static_assert(sizeof(QwvSecurityInfo) == 24, "QwvSecurityInfo x64 size");
-_Static_assert(sizeof(QwvMetadataInfo) == 112, "QwvMetadataInfo x64 size");
-_Static_assert(sizeof(QwvRasterReport) == 80, "QwvRasterReport x64 size");
-_Static_assert(sizeof(QwvRasterRequest) == 80, "QwvRasterRequest x64 size");
-_Static_assert(sizeof(QwvOutlineEntry) == 48, "QwvOutlineEntry x64 size");
-_Static_assert(sizeof(QwvTextRun) == 80, "QwvTextRun x64 size");
-_Static_assert(sizeof(QwvPageInfoEx) == 112, "QwvPageInfoEx x64 size");
-_Static_assert(sizeof(QwvViewPreferences) == 40, "QwvViewPreferences x64 size");
-_Static_assert(sizeof(QwvPageLabelRange) == 24, "QwvPageLabelRange x64 size");
-_Static_assert(sizeof(QwvPageContentFlags) == 32, "QwvPageContentFlags x64 size");
+/* Raster-internal lifecycle hook (defined in raster/src/pdf_glyph_cache.c).
+ * The qwv wrapper links the raster component statically, so closing,
+ * unlocking or changing the font policy of a handle can release this
+ * thread's glyph cache before the handle stops being a valid document. */
+void qw_glyph_cache_release(void);
 
-_Static_assert(offsetof(QwvSecurityInfo, print_permission) == 16,
-               "QwvSecurityInfo.print_permission offset");
-_Static_assert(offsetof(QwvMetadataInfo, title) == 48,
-               "QwvMetadataInfo.title offset");
-_Static_assert(offsetof(QwvRasterReport, coverage) == 52,
-               "QwvRasterReport.coverage offset");
-_Static_assert(offsetof(QwvRasterReport, annotations_missing_appearance) == 56,
-               "QwvRasterReport.annotations_missing_appearance offset");
-_Static_assert(offsetof(QwvRasterReport, widgets_missing_appearance) == 64,
-               "QwvRasterReport.widgets_missing_appearance offset");
-_Static_assert(offsetof(QwvRasterReport, needs_appearances) == 72,
-               "QwvRasterReport.needs_appearances offset");
-_Static_assert(offsetof(QwvRasterRequest, has_region) == 32,
-               "QwvRasterRequest.has_region offset");
-_Static_assert(offsetof(QwvRasterRequest, region_x) == 40,
-               "QwvRasterRequest.region_x offset");
-_Static_assert(offsetof(QwvRasterRequest, operation_id) == 72,
-               "QwvRasterRequest.operation_id offset");
-_Static_assert(offsetof(QwvPageInfoEx, user_unit) == 96,
-               "QwvPageInfoEx.user_unit offset");
-_Static_assert(offsetof(QwvPageInfoEx, has_crop_box) == 104,
-               "QwvPageInfoEx.has_crop_box offset");
-_Static_assert(offsetof(QwvPageContentFlags, unknown_reason) == 24,
-               "QwvPageContentFlags.unknown_reason offset");
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(void *) == 8, "64-bit target required");
+_Static_assert(sizeof(QwvRect) == 32, "QwvRect x64 size");
+_Static_assert(sizeof(QwvQuad) == 64, "QwvQuad x64 size");
+_Static_assert(sizeof(QwvFontOptions) == 56, "QwvFontOptions x64 size");
+_Static_assert(sizeof(QwvOpenOptions) == 40, "QwvOpenOptions x64 size");
+_Static_assert(sizeof(QwvSecurityInfo) == 32, "QwvSecurityInfo x64 size");
+_Static_assert(sizeof(QwvMetadataInfo) == 120, "QwvMetadataInfo x64 size");
+_Static_assert(sizeof(QwvPageInfo) == 120, "QwvPageInfo x64 size");
+_Static_assert(sizeof(QwvViewPreferences) == 48, "QwvViewPreferences x64 size");
+_Static_assert(sizeof(QwvPageLabelRange) == 24, "QwvPageLabelRange x64 size");
+_Static_assert(sizeof(QwvPageContentFlags) == 40,
+               "QwvPageContentFlags x64 size");
+_Static_assert(sizeof(QwvOutlineEntry) == 48, "QwvOutlineEntry x64 size");
+_Static_assert(sizeof(QwvPageAnalysis) == 192, "QwvPageAnalysis x64 size");
+_Static_assert(sizeof(QwvTextInfo) == 192, "QwvTextInfo x64 size");
+_Static_assert(sizeof(QwvTextLine) == 232, "QwvTextLine x64 size");
+_Static_assert(sizeof(QwvTextCluster) == 192, "QwvTextCluster x64 size");
+_Static_assert(sizeof(QwvImageInfo) == 272, "QwvImageInfo x64 size");
+_Static_assert(sizeof(QwvDiagnostic) == 32, "QwvDiagnostic x64 size");
+_Static_assert(sizeof(QwvFontDiagnostic) == 40, "QwvFontDiagnostic x64 size");
+_Static_assert(sizeof(QwvTextSearchResult) == 40,
+               "QwvTextSearchResult x64 size");
+_Static_assert(sizeof(QwvTextHit) == 48, "QwvTextHit x64 size");
+_Static_assert(sizeof(QwvTextMapping) == 136, "QwvTextMapping x64 size");
+_Static_assert(sizeof(QwvRasterRequest) == 88, "QwvRasterRequest x64 size");
+_Static_assert(sizeof(QwvRasterReport) == 96, "QwvRasterReport x64 size");
+
+_Static_assert(offsetof(QwvFontOptions, flags) == 16, "font flags offset");
+_Static_assert(offsetof(QwvFontOptions, user_dirs) == 32, "font dirs offset");
+_Static_assert(offsetof(QwvOpenOptions, password) == 16,
+               "open password offset");
+_Static_assert(offsetof(QwvOpenOptions, fonts) == 32, "open fonts offset");
+_Static_assert(offsetof(QwvSecurityInfo, encryption) == 16,
+               "security encryption offset");
+_Static_assert(offsetof(QwvMetadataInfo, title) == 56, "metadata title offset");
+_Static_assert(offsetof(QwvPageInfo, media_x0) == 24, "page media offset");
+_Static_assert(offsetof(QwvPageInfo, width) == 96, "page width offset");
+_Static_assert(offsetof(QwvPageInfo, user_unit) == 112, "page user_unit offset");
+_Static_assert(offsetof(QwvPageAnalysis, page_class) == 32,
+               "analysis page_class offset");
+_Static_assert(offsetof(QwvPageAnalysis, page_image_coverage) == 176,
+               "analysis coverage offset");
+_Static_assert(offsetof(QwvRasterRequest, purpose) == 16,
+               "raster purpose offset");
+_Static_assert(offsetof(QwvRasterRequest, operation_id) == 80,
+               "raster operation_id offset");
+_Static_assert(offsetof(QwvRasterReport, pixels) == 24,
+               "raster report pixels offset");
+_Static_assert(offsetof(QwvRasterReport, needs_appearances) == 88,
+               "raster report needs_appearances offset");
+_Static_assert(offsetof(QwvTextCluster, quad) == 128,
+               "text cluster quad offset");
+_Static_assert(offsetof(QwvTextLine, paint_last) == 224,
+               "text line paint_last offset");
+_Static_assert(offsetof(QwvImageInfo, fill_alpha) == 256,
+               "image fill_alpha offset");
+_Static_assert(offsetof(QwvTextMapping, width) == 128,
+               "mapping width offset");
 #endif
 
-static char *qwv_strdup(const char *s) {
-    if (s == NULL) return NULL;
-    size_t n = strlen(s) + 1;
-    char *out = (char *)malloc(n);
-    if (out != NULL) memcpy(out, s, n);
-    return out;
+static char *qwv_strdup(const char *text) {
+    size_t length;
+    char *copy;
+    if (text == NULL)
+        return NULL;
+    length = strlen(text) + 1u;
+    copy = (char *)malloc(length);
+    if (copy != NULL)
+        memcpy(copy, text, length);
+    return copy;
+}
+
+/* Validate the shared gate before reading any payload field. */
+static int qwv_gate(const void *ptr, size_t size, uint32_t reserved,
+                    int *out_status) {
+    const size_t *size_field = (const size_t *)ptr;
+    const uint32_t *abi_field;
+    const uint32_t *reserved_field;
+    if (ptr == NULL) {
+        *out_status = QWV_STATUS_ERR_INVALID_ARGUMENT;
+        return 0;
+    }
+    if (*size_field != size) {
+        *out_status = QWV_STATUS_ERR_STRUCT_SIZE;
+        return 0;
+    }
+    abi_field = (const uint32_t *)((const unsigned char *)ptr + sizeof(size_t));
+    if (*abi_field != QWV_ABI_VERSION) {
+        *out_status = QWV_STATUS_ERR_ABI_MISMATCH;
+        return 0;
+    }
+    reserved_field = abi_field + 1;
+    if (*reserved_field != reserved) {
+        *out_status = QWV_STATUS_ERR_INVALID_ARGUMENT;
+        return 0;
+    }
+    return 1;
+}
+
+static void qwv_set_gate(void *ptr, size_t size) {
+    unsigned char *bytes = (unsigned char *)ptr;
+    size_t struct_size = size;
+    uint32_t abi = QWV_ABI_VERSION;
+    uint32_t reserved = 0u;
+    memcpy(bytes, &struct_size, sizeof(struct_size));
+    memcpy(bytes + sizeof(size_t), &abi, sizeof(abi));
+    memcpy(bytes + sizeof(size_t) + sizeof(uint32_t), &reserved,
+           sizeof(reserved));
+}
+
+int qwv_abi_version(void) {
+    return QWV_ABI_VERSION;
+}
+
+const char *qwv_version_string(void) {
+    return QWV_VERSION_STRING;
+}
+
+int qwv_abi_check(unsigned expected_abi) {
+    return expected_abi == QWV_ABI_VERSION ? QWV_STATUS_OK
+                                           : QWV_STATUS_ERR_ABI_MISMATCH;
+}
+
+const char *qwv_status_name(int status) {
+    switch (status) {
+    case QWV_STATUS_OK: return "ok";
+    case QWV_STATUS_ERR_INVALID_ARGUMENT: return "invalid_argument";
+    case QWV_STATUS_ERR_OUT_OF_MEMORY: return "out_of_memory";
+    case QWV_STATUS_ERR_IO: return "io";
+    case QWV_STATUS_ERR_FORMAT: return "format";
+    case QWV_STATUS_ERR_UNSUPPORTED: return "unsupported";
+    case QWV_STATUS_ERR_DECODE: return "decode";
+    case QWV_STATUS_ERR_EMPTY: return "empty";
+    case QWV_STATUS_ERR_EXTERNAL_DECODER_REQUIRED:
+        return "external_decoder_required";
+    case QWV_STATUS_ERR_RESOURCE_LIMIT: return "resource_limit";
+    case QWV_STATUS_ERR_CANCELLED: return "cancelled";
+    case QWV_STATUS_ERR_SECURITY: return "security";
+    case QWV_STATUS_ERR_INTERNAL: return "internal";
+    case QWV_STATUS_ERR_ABI_MISMATCH: return "abi_mismatch";
+    case QWV_STATUS_ERR_STRUCT_SIZE: return "struct_size";
+    default: return "unknown";
+    }
+}
+
+unsigned qwv_capabilities(void) {
+    return QWV_CAP_RASTER_VIEW | QWV_CAP_RASTER_PRINT | QWV_CAP_RASTER_REGION |
+           QWV_CAP_RASTER_TRUNCATE | QWV_CAP_CANCEL_IN_PROGRESS |
+           QWV_CAP_CANCEL_PRE_START | QWV_CAP_CANCEL_IDEMPOTENT |
+           QWV_CAP_CANCEL_STATE_QUERY | QWV_CAP_FONT_CONFIG |
+           QWV_CAP_FONT_DIAGNOSTICS | QWV_CAP_TEXT_SNAPSHOT |
+           QWV_CAP_TEXT_INTERACTION | QWV_CAP_READING_ORDER |
+           QWV_CAP_PAGE_ANALYSIS;
 }
 
 /* ------------------------------------------------------------------ */
-/* 文档                                                                */
+/* Font policy mapping                                                 */
 
-QWV_API int qwv_open_file_with_repair(const char *utf8_path, const char *password,
-                                       int level, void **out_doc) {
-    if (out_doc == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+static int qwv_font_options_to_view(const QwvFontOptions *options,
+                                    QwPdfViewFontOptions *out_options,
+                                    int *out_status) {
+    int gate;
+    if (!qwv_gate(options, sizeof(*options), 0u, &gate)) {
+        *out_status = gate;
+        return 0;
+    }
+    if ((options->flags & ~QWV_FONT_FLAGS_KNOWN) != 0u ||
+        options->reserved2 != 0u ||
+        (options->user_dir_count != 0u && options->user_dirs == NULL) ||
+        (options->system_dir_count != 0u && options->system_dirs == NULL)) {
+        *out_status = QWV_STATUS_ERR_INVALID_ARGUMENT;
+        return 0;
+    }
+    memset(out_options, 0, sizeof(*out_options));
+    out_options->struct_size = sizeof(*out_options);
+    out_options->flags = options->flags;
+    out_options->user_dir_count = options->user_dir_count;
+    out_options->user_dirs = options->user_dirs;
+    out_options->system_dir_count = options->system_dir_count;
+    out_options->system_dirs = options->system_dirs;
+    *out_status = QWV_STATUS_OK;
+    return 1;
+}
+
+void qwv_font_options_init(QwvFontOptions *options) {
+    if (options == NULL)
+        return;
+    memset(options, 0, sizeof(*options));
+    options->struct_size = sizeof(*options);
+    options->abi_version = QWV_ABI_VERSION;
+    options->flags = QWV_FONT_DEFAULT;
+}
+
+void qwv_open_options_init(QwvOpenOptions *options) {
+    if (options == NULL)
+        return;
+    memset(options, 0, sizeof(*options));
+    options->struct_size = sizeof(*options);
+    options->abi_version = QWV_ABI_VERSION;
+    options->repair_level = 0;
+}
+
+int qwv_open_document(const char *utf8_path, const QwvOpenOptions *options,
+                      void **out_doc) {
+    QwPdfViewOptions view_options;
+    QwPdfViewFontOptions view_fonts;
+    QwPdfViewDoc *view_doc = NULL;
+    QwStatus status;
+    int gate;
+
+    if (out_doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
     *out_doc = NULL;
-    if (utf8_path == NULL || level < QW_REPAIR_NONE || level > QW_REPAIR_R3) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    if (utf8_path == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    qw_pdf_view_options_init(&view_options);
+    if (options != NULL) {
+        if (!qwv_gate(options, sizeof(*options), 0u, &gate))
+            return gate;
+        if (options->flags != 0u || options->repair_level < 0 ||
+            options->repair_level > 3)
+            return QWV_STATUS_ERR_INVALID_ARGUMENT;
+        view_options.password = options->password;
+        view_options.repair_level = options->repair_level;
+        if (options->fonts != NULL) {
+            if (!qwv_font_options_to_view(options->fonts, &view_fonts, &gate))
+                return gate;
+        }
     }
-
-    QwPdfViewOptions options;
-    qw_pdf_view_options_init(&options);
-    options.repair_level = level;
-    options.password = (password != NULL && password[0] != '\0') ? password : NULL;
-
-    QwPdfViewDoc *doc = NULL;
-    QwStatus status = qw_pdf_view_open_file(utf8_path, &options, &doc, NULL);
-    if (status == QW_STATUS_OK) {
-        *out_doc = doc;
+    status = qw_pdf_view_open_file(utf8_path, &view_options, &view_doc, NULL);
+    if (status != QW_STATUS_OK)
+        return (int)status;
+    if (options != NULL && options->fonts != NULL) {
+        status = qw_pdf_view_set_font_options(view_doc, &view_fonts, NULL);
+        if (status != QW_STATUS_OK) {
+            qw_pdf_view_close(view_doc);
+            return (int)status;
+        }
     }
-    return (int)status;
+    *out_doc = view_doc;
+    return QWV_STATUS_OK;
 }
 
-/* Keep the original ABI and strict opening policy for existing callers. */
-QWV_API int qwv_open_file(const char *utf8_path, const char *password, void **out_doc) {
-    return qwv_open_file_with_repair(utf8_path, password, QW_REPAIR_NONE, out_doc);
+void qwv_close(void *doc) {
+    if (doc != NULL) {
+        qw_glyph_cache_release();
+        qw_pdf_view_close((QwPdfViewDoc *)doc);
+    }
 }
 
-QWV_API size_t qwv_repair_count(const void *doc) {
-    return qw_pdf_view_repair_count((const QwPdfViewDoc *)doc);
-}
-
-QWV_API size_t qwv_document_bytes(const void *doc) {
+size_t qwv_document_bytes(const void *doc) {
     return qw_pdf_view_document_bytes((const QwPdfViewDoc *)doc);
 }
 
-QWV_API int qwv_unlock(void *doc, const char *password) {
-    if (doc == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    return (int)qw_pdf_view_unlock((QwPdfViewDoc *)doc, password, NULL);
+size_t qwv_repair_count(const void *doc) {
+    return qw_pdf_view_repair_count((const QwPdfViewDoc *)doc);
 }
 
-QWV_API int qwv_lock_state(void *doc) {
-    if (doc == NULL) return -1;
+int qwv_unlock(void *doc, const char *password) {
+    QwStatus status;
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    status = qw_pdf_view_unlock((QwPdfViewDoc *)doc, password, NULL);
+    if (status == QW_STATUS_OK)
+        qw_glyph_cache_release();
+    return (int)status;
+}
+
+int qwv_lock_state(const void *doc) {
+    if (doc == NULL)
+        return -1;
     return (int)qw_pdf_view_lock_state((const QwPdfViewDoc *)doc);
 }
 
-QWV_API int qwv_security_info(void *doc, QwvSecurityInfo *out_info) {
-    if (out_info == NULL ||
-        out_info->struct_size < sizeof(*out_info)) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+int qwv_set_font_options(void *doc, const QwvFontOptions *options) {
+    QwPdfViewFontOptions view_options;
+    int gate;
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    if (options == NULL) {
+        qw_pdf_view_font_options_init(&view_options);
+    } else if (!qwv_font_options_to_view(options, &view_options, &gate)) {
+        return gate;
     }
-    out_info->encryption = 0;
-    out_info->lock_state = (int)QW_PDF_VIEW_LOCKED;
-    out_info->print_permission = 0;
-    out_info->session = 0;
-    if (doc == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    {
+        QwStatus status = qw_pdf_view_set_font_options((QwPdfViewDoc *)doc,
+                                                       &view_options, NULL);
+        if (status == QW_STATUS_OK)
+            qw_glyph_cache_release();
+        return (int)status;
+    }
+}
 
+int qwv_font_options(const void *doc, QwvFontOptions *out_options) {
+    QwPdfViewFontOptions view_options;
+    int gate;
+    if (!qwv_gate(out_options, sizeof(*out_options), 0u, &gate))
+        return gate;
+    memset(out_options, 0, sizeof(*out_options));
+    out_options->struct_size = sizeof(*out_options);
+    out_options->abi_version = QWV_ABI_VERSION;
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    qw_pdf_view_font_options_init(&view_options);
+    if (qw_pdf_view_font_options((const QwPdfViewDoc *)doc, &view_options,
+                                 NULL) != QW_STATUS_OK)
+        return QWV_STATUS_ERR_INTERNAL;
+    out_options->flags = view_options.flags;
+    out_options->user_dir_count = view_options.user_dir_count;
+    out_options->user_dirs = view_options.user_dirs;
+    out_options->system_dir_count = view_options.system_dir_count;
+    out_options->system_dirs = view_options.system_dirs;
+    return QWV_STATUS_OK;
+}
+
+int qwv_refresh_fonts(void *doc) {
+    QwStatus status;
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    status = qw_pdf_view_refresh_fonts((QwPdfViewDoc *)doc, NULL);
+    if (status == QW_STATUS_OK)
+        qw_glyph_cache_release();
+    return (int)status;
+}
+
+int qwv_font_diagnostics(void *doc, size_t page_index,
+                         QwvFontDiagnostic **out_items, size_t *out_count) {
+    QwPdfViewFontDiagnostic *view_items = NULL;
+    size_t view_count = 0u;
+    QwvFontDiagnostic *items = NULL;
+    size_t i;
+    QwStatus status;
+
+    if (out_items == NULL || out_count == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    *out_items = NULL;
+    *out_count = 0u;
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    status = qw_pdf_view_page_font_diagnostics(
+        (const QwPdfViewDoc *)doc, page_index, &view_items, &view_count, NULL);
+    if (status != QW_STATUS_OK)
+        return (int)status;
+    if (view_count != 0u) {
+        items = (QwvFontDiagnostic *)calloc(view_count, sizeof(*items));
+        if (items == NULL) {
+            qw_pdf_view_font_diagnostics_free(view_items, view_count);
+            return QWV_STATUS_ERR_OUT_OF_MEMORY;
+        }
+        for (i = 0u; i < view_count; ++i) {
+            items[i].severity = view_items[i].severity;
+            items[i].stage = view_items[i].stage;
+            items[i].codepoint = view_items[i].codepoint;
+            items[i].code = qwv_strdup(view_items[i].code);
+            items[i].message = qwv_strdup(view_items[i].message);
+            items[i].path = qwv_strdup(view_items[i].path);
+            if (items[i].code == NULL || items[i].message == NULL ||
+                (view_items[i].path != NULL && items[i].path == NULL)) {
+                qwv_font_diagnostics_free(items, view_count);
+                qw_pdf_view_font_diagnostics_free(view_items, view_count);
+                return QWV_STATUS_ERR_OUT_OF_MEMORY;
+            }
+        }
+    }
+    qw_pdf_view_font_diagnostics_free(view_items, view_count);
+    *out_items = items;
+    *out_count = view_count;
+    return QWV_STATUS_OK;
+}
+
+void qwv_font_diagnostics_free(QwvFontDiagnostic *items, size_t count) {
+    size_t i;
+    if (items == NULL)
+        return;
+    for (i = 0u; i < count; ++i) {
+        free(items[i].code);
+        free(items[i].message);
+        free(items[i].path);
+    }
+    free(items);
+}
+
+/* ------------------------------------------------------------------ */
+/* Security and metadata                                               */
+
+int qwv_security_info(void *doc, QwvSecurityInfo *out_info) {
     QwPdfViewSecurityInfo info;
+    QwStatus status;
+    int gate;
+    if (!qwv_gate(out_info, sizeof(*out_info), 0u, &gate))
+        return gate;
+    memset(out_info, 0, sizeof(*out_info));
+    qwv_set_gate(out_info, sizeof(*out_info));
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
     memset(&info, 0, sizeof(info));
     info.struct_size = sizeof(info);
-    QwStatus status = qw_pdf_view_security_info((const QwPdfViewDoc *)doc,
-                                                &info);
-    if (status != QW_STATUS_OK) return (int)status;
-    out_info->encryption = (int)info.encryption;
-    out_info->lock_state = (int)info.lock_state;
-    out_info->print_permission = (int)info.print_permission;
-    out_info->session = (int)info.session;
-    return (int)QW_STATUS_OK;
+    status = qw_pdf_view_security_info((const QwPdfViewDoc *)doc, &info);
+    if (status != QW_STATUS_OK)
+        return (int)status;
+    out_info->encryption = (QwvEncryption)info.encryption;
+    out_info->lock_state = (QwvLockState)info.lock_state;
+    out_info->print_permission = (QwvPrintPermission)info.print_permission;
+    out_info->session = (QwvSession)info.session;
+    return QWV_STATUS_OK;
 }
 
 static void qwv_metadata_defaults(QwvMetadataInfo *info) {
-    info->info_state = 3;
-    info->title_state = 4;
-    info->author_state = 4;
-    info->subject_state = 4;
-    info->keywords_state = 4;
-    info->creator_state = 4;
-    info->producer_state = 4;
-    info->created_state = 4;
-    info->modified_state = 4;
+    info->info_state = QWV_METADATA_INFO_UNAVAILABLE;
+    info->title_state = QWV_METADATA_FIELD_UNAVAILABLE;
+    info->author_state = QWV_METADATA_FIELD_UNAVAILABLE;
+    info->subject_state = QWV_METADATA_FIELD_UNAVAILABLE;
+    info->keywords_state = QWV_METADATA_FIELD_UNAVAILABLE;
+    info->creator_state = QWV_METADATA_FIELD_UNAVAILABLE;
+    info->producer_state = QWV_METADATA_FIELD_UNAVAILABLE;
+    info->created_state = QWV_METADATA_FIELD_UNAVAILABLE;
+    info->modified_state = QWV_METADATA_FIELD_UNAVAILABLE;
     info->title = NULL;
     info->author = NULL;
     info->subject = NULL;
@@ -171,8 +460,10 @@ static void qwv_metadata_defaults(QwvMetadataInfo *info) {
     info->modified = NULL;
 }
 
-QWV_API void qwv_metadata_free(QwvMetadataInfo *info) {
-    if (info == NULL || info->struct_size < sizeof(*info)) return;
+void qwv_metadata_free(QwvMetadataInfo *info) {
+    int gate;
+    if (!qwv_gate(info, sizeof(*info), 0u, &gate))
+        return;
     free(info->title);
     free(info->author);
     free(info->subject);
@@ -191,32 +482,33 @@ QWV_API void qwv_metadata_free(QwvMetadataInfo *info) {
     info->modified = NULL;
 }
 
-QWV_API int qwv_metadata_info(void *doc, QwvMetadataInfo *out_info) {
+int qwv_metadata_info(void *doc, QwvMetadataInfo *out_info) {
     QwPdfViewMetadata metadata;
     QwStatus status;
+    int gate;
     int failed = 0;
 
-    if (out_info == NULL || out_info->struct_size < sizeof(*out_info)) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
+    if (!qwv_gate(out_info, sizeof(*out_info), 0u, &gate))
+        return gate;
+    memset(out_info, 0, sizeof(*out_info));
+    qwv_set_gate(out_info, sizeof(*out_info));
     qwv_metadata_defaults(out_info);
-    if (doc == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
     memset(&metadata, 0, sizeof(metadata));
     metadata.struct_size = sizeof(metadata);
     status = qw_pdf_view_metadata((const QwPdfViewDoc *)doc, &metadata);
-    if (status != QW_STATUS_OK) return (int)status;
-
-    out_info->info_state = (int)metadata.info_state;
-    out_info->title_state = (int)metadata.title_state;
-    out_info->author_state = (int)metadata.author_state;
-    out_info->subject_state = (int)metadata.subject_state;
-    out_info->keywords_state = (int)metadata.keywords_state;
-    out_info->creator_state = (int)metadata.creator_state;
-    out_info->producer_state = (int)metadata.producer_state;
-    out_info->created_state = (int)metadata.created_state;
-    out_info->modified_state = (int)metadata.modified_state;
-
+    if (status != QW_STATUS_OK)
+        return (int)status;
+    out_info->info_state = (QwvMetadataInfoState)metadata.info_state;
+    out_info->title_state = (QwvMetadataFieldState)metadata.title_state;
+    out_info->author_state = (QwvMetadataFieldState)metadata.author_state;
+    out_info->subject_state = (QwvMetadataFieldState)metadata.subject_state;
+    out_info->keywords_state = (QwvMetadataFieldState)metadata.keywords_state;
+    out_info->creator_state = (QwvMetadataFieldState)metadata.creator_state;
+    out_info->producer_state = (QwvMetadataFieldState)metadata.producer_state;
+    out_info->created_state = (QwvMetadataFieldState)metadata.created_state;
+    out_info->modified_state = (QwvMetadataFieldState)metadata.modified_state;
     out_info->title = qwv_strdup(metadata.title);
     out_info->author = qwv_strdup(metadata.author);
     out_info->subject = qwv_strdup(metadata.subject);
@@ -232,334 +524,303 @@ QWV_API int qwv_metadata_info(void *doc, QwvMetadataInfo *out_info) {
         (metadata.creator != NULL && out_info->creator == NULL) ||
         (metadata.producer != NULL && out_info->producer == NULL) ||
         (metadata.created != NULL && out_info->created == NULL) ||
-        (metadata.modified != NULL && out_info->modified == NULL)) {
+        (metadata.modified != NULL && out_info->modified == NULL))
         failed = 1;
-    }
     if (failed) {
         qwv_metadata_free(out_info);
         qwv_metadata_defaults(out_info);
-        return (int)QW_STATUS_ERR_OUT_OF_MEMORY;
+        return QWV_STATUS_ERR_OUT_OF_MEMORY;
     }
-    return (int)QW_STATUS_OK;
-}
-
-QWV_API int qwv_page_count(void *doc, size_t *out_count) {
-    if (doc == NULL || out_count == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    *out_count = qw_pdf_view_page_count((const QwPdfViewDoc *)doc);
-    return (int)QW_STATUS_OK;
-}
-
-QWV_API int qwv_page_info(void *doc, size_t index, double *out_width,
-                          double *out_height, int *out_rotation) {
-    if (doc == NULL || out_width == NULL || out_height == NULL) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    QwPdfViewPageInfo info;
-    memset(&info, 0, sizeof(info));
-    QwStatus status = qw_pdf_view_page_info((const QwPdfViewDoc *)doc, index, &info);
-    if (status != QW_STATUS_OK) return (int)status;
-    *out_width = info.width;
-    *out_height = info.height;
-    if (out_rotation != NULL) *out_rotation = info.rotation;
-    return (int)QW_STATUS_OK;
-}
-
-/*
- * 渲染一页。成功时 *out_pixels 是 malloc 拥有的缓冲，调用方用完必须
- * 调 qwv_free_pixels()。失败时不分配。
- */
-QWV_API int qwv_raster_page(void *doc, size_t index, double scale,
-                            size_t max_pixels, unsigned char **out_pixels,
-                            int *out_width, int *out_height, size_t *out_bytes,
-                            size_t *out_skipped) {
-    if (doc == NULL || out_pixels == NULL || out_width == NULL ||
-        out_height == NULL || scale <= 0.0) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    *out_pixels = NULL;
-    *out_width = 0;
-    *out_height = 0;
-    if (out_bytes != NULL) *out_bytes = 0;
-    if (out_skipped != NULL) *out_skipped = 0;
-
-    QwPdfRasterOptions options;
-    QwStatus status = qw_pdf_raster_options_init(&options);
-    if (status != QW_STATUS_OK) return (int)status;
-    options.scale = scale;
-    options.max_pixels = max_pixels;
-    options.background = 0xFFFFFFFFu;
-
-    QwPdfRasterImage image;
-    memset(&image, 0, sizeof(image));
-    status = qw_pdf_raster_page((const QwPdfViewDoc *)doc, index, &options, &image);
-    if (status != QW_STATUS_OK) {
-        qw_pdf_raster_image_free(&image);
-        return (int)status;
-    }
-
-    *out_pixels = image.pixels;
-    *out_width = image.width;
-    *out_height = image.height;
-    if (out_bytes != NULL) *out_bytes = image.bytes;
-    if (out_skipped != NULL) *out_skipped = image.ops_skipped;
-    return (int)QW_STATUS_OK;
-}
-
-/*
- * Output-purpose support for qwv_raster_page_for_purpose(). The purpose mask
- * is a capability probe: bit 0 = VIEW, bit 1 = PRINT. qwv_raster_page() and
- * ABI 2 are unchanged; old callers keep legacy screen painting, and a caller
- * that needs PRINT must not fall back to the old symbol.
- */
-QWV_API unsigned qwv_raster_purpose_mask(void) {
-    return (1u << QWV_RASTER_PURPOSE_VIEW) |
-           (1u << QWV_RASTER_PURPOSE_PRINT);
-}
-
-QWV_API int qwv_raster_page_for_purpose(
-    void *doc, size_t index, double scale, size_t max_pixels, int purpose,
-    unsigned char **out_pixels, int *out_width, int *out_height,
-    size_t *out_bytes, size_t *out_skipped, size_t *out_missing_appearance,
-    size_t *out_missing_widgets, int *out_needs_appearances) {
-    if (doc == NULL || out_pixels == NULL || out_width == NULL ||
-        out_height == NULL || scale <= 0.0 ||
-        (purpose != QWV_RASTER_PURPOSE_VIEW &&
-         purpose != QWV_RASTER_PURPOSE_PRINT)) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    *out_pixels = NULL;
-    *out_width = 0;
-    *out_height = 0;
-    if (out_bytes != NULL) *out_bytes = 0;
-    if (out_skipped != NULL) *out_skipped = 0;
-    if (out_missing_appearance != NULL) *out_missing_appearance = 0;
-    if (out_missing_widgets != NULL) *out_missing_widgets = 0;
-    if (out_needs_appearances != NULL) *out_needs_appearances = 0;
-
-    QwPdfRasterOptions options;
-    QwStatus status = qw_pdf_raster_options_init(&options);
-    if (status != QW_STATUS_OK) return (int)status;
-    options.scale = scale;
-    options.max_pixels = max_pixels;
-    options.background = 0xFFFFFFFFu;
-
-    QwPdfRasterImage image;
-    QwPdfRasterDiagnostics diagnostics;
-    memset(&image, 0, sizeof(image));
-    memset(&diagnostics, 0, sizeof(diagnostics));
-    status = qw_pdf_raster_page_for_purpose(
-        (const QwPdfViewDoc *)doc, index, (QwPdfPurpose)purpose, &options,
-        &image, &diagnostics);
-    if (status != QW_STATUS_OK) {
-        qw_pdf_raster_image_free(&image);
-        return (int)status;
-    }
-    *out_pixels = image.pixels;
-    *out_width = image.width;
-    *out_height = image.height;
-    if (out_bytes != NULL) *out_bytes = image.bytes;
-    if (out_skipped != NULL) *out_skipped = image.ops_skipped;
-    if (out_missing_appearance != NULL) {
-        *out_missing_appearance = diagnostics.annotations_missing_appearance;
-    }
-    if (out_missing_widgets != NULL) {
-        *out_missing_widgets = diagnostics.widgets_missing_appearance;
-    }
-    if (out_needs_appearances != NULL) {
-        *out_needs_appearances = diagnostics.needs_appearances;
-    }
-    return (int)QW_STATUS_OK;
-}
-
-QWV_API void qwv_free_pixels(void *pixels) {
-    free(pixels);
+    return QWV_STATUS_OK;
 }
 
 /* ------------------------------------------------------------------ */
-/* 渲染完整性诊断（增量接口，不改变 ABI 2 的现有符号与调用约定）          */
-/*
- * 使用加性符号而不是改变 qwv_abi_version：旧调用者仍看到 ABI 2，新调用者
- * 通过 providesSymbol 探测本组符号。能力不足时继续调用 qwv_raster_page。
- *
- * coverage 的位与 QW_PDF_RASTER_DIAG_* 一致：
- *   bit 0 operations        ops_skipped 统计未应用的显示列表操作
- *   bit 1 image_decode      编码图像解码失败计入 ops_skipped
- *   bit 2 truncation        truncated 为 1 表示像素预算裁掉了行
- *   bit 3 complete_accounting 本构建对上述阶段的缺失计数完整（含无可用字体/
- *                            字形表的文本 op；不含分配失败与逐字形轮廓失败）
- */
-QWV_API unsigned int qwv_raster_diagnostic_coverage(void) {
-    return (unsigned int)qw_pdf_raster_diagnostic_coverage();
+/* Page geometry, preferences, labels, outline, content flags, analysis */
+
+int qwv_page_count(void *doc, size_t *out_count) {
+    if (doc == NULL || out_count == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    *out_count = qw_pdf_view_page_count((const QwPdfViewDoc *)doc);
+    return QWV_STATUS_OK;
 }
 
-/* 长任务取消与单次操作生命周期（增量接口，ABI 2 既有符号不变）            */
-/*
- * 一次长时间渲染先由 qwv_operation_open() 取得进程内唯一操作标识，再传给
- * qwv_raster_page_cancellable() 或 qwv_raster_page_ex() 的 operation_id。
- * 取消可在调用开始前（排队阶段）或执行中由任意线程/isolate 通过
- * qwv_operation_cancel() 触发：
- *   - 开始前：操作为 QUEUED，取消后调用立即返回 ERR_CANCELLED(-12)，
- *     不执行页面工作、不分配像素；
- *   - 执行中：返回 0（已接受），原生循环在下个检查点观察到后返回 -12；
- *   - 完成后：返回 2（TOO_LATE），已完成结果不会被追溯取消；
- *   - 重复取消：返回 1（已请求），幂等；未知/已释放 id 返回 3。
- * 状态/错误码与 view 的 qw_pdf_view_op_* 及 U02 的 QwStatus 映射一致。
- * 取消后文档句柄保持可用；调用返回前不得关闭句柄。操作单次使用，完成后
- * 需 qwv_operation_release()；最多跟踪 64 个操作（满时回收最旧已完成项）。
- * 旧库缺这些符号时必须探测并报告不支持，不能用旧入口假装可取消。
- */
-QWV_API unsigned int qwv_cancel_capabilities(void) {
-    return QWV_CANCEL_CAP_IN_PROGRESS | QWV_CANCEL_CAP_PRE_START |
-           QWV_CANCEL_CAP_IDEMPOTENT | QWV_CANCEL_CAP_STATE_QUERY;
-}
-
-QWV_API int qwv_operation_open(unsigned long long *out_operation_id) {
-    QwPdfViewOpId op = QW_PDF_VIEW_OP_NONE;
+int qwv_page_geometry(const void *doc, size_t index, QwvPageInfo *out_info) {
+    QwPdfViewPageInfo info;
     QwStatus status;
-    if (out_operation_id == NULL) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    *out_operation_id = 0u;
-    status = qw_pdf_view_op_open(&op);
-    if (status == QW_STATUS_OK) {
-        *out_operation_id = (unsigned long long)op;
-    }
-    return (int)status;
+    int gate;
+    if (!qwv_gate(out_info, sizeof(*out_info), 0u, &gate))
+        return gate;
+    memset(out_info, 0, sizeof(*out_info));
+    qwv_set_gate(out_info, sizeof(*out_info));
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    memset(&info, 0, sizeof(info));
+    info.struct_size = sizeof(info);
+    status = qw_pdf_view_page_info((const QwPdfViewDoc *)doc, index, &info);
+    if (status != QW_STATUS_OK)
+        return (int)status;
+    out_info->index = info.index;
+    out_info->media_x0 = info.media_box.x0;
+    out_info->media_y0 = info.media_box.y0;
+    out_info->media_x1 = info.media_box.x1;
+    out_info->media_y1 = info.media_box.y1;
+    out_info->crop_x0 = info.crop_box.x0;
+    out_info->crop_y0 = info.crop_box.y0;
+    out_info->crop_x1 = info.crop_box.x1;
+    out_info->crop_y1 = info.crop_box.y1;
+    out_info->has_crop_box = info.has_crop_box;
+    out_info->rotation = info.rotation;
+    out_info->width = info.width;
+    out_info->height = info.height;
+    out_info->user_unit = info.user_unit;
+    return QWV_STATUS_OK;
 }
 
-QWV_API int qwv_operation_cancel(unsigned long long operation_id) {
-    return qw_pdf_view_op_cancel((QwPdfViewOpId)operation_id);
+int qwv_view_preferences(void *doc, QwvViewPreferences *out_prefs) {
+    QwPdfViewPreferences prefs;
+    QwStatus status;
+    int gate;
+    if (!qwv_gate(out_prefs, sizeof(*out_prefs), 0u, &gate))
+        return gate;
+    memset(out_prefs, 0, sizeof(*out_prefs));
+    qwv_set_gate(out_prefs, sizeof(*out_prefs));
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    memset(&prefs, 0, sizeof(prefs));
+    status = qw_pdf_view_preferences((const QwPdfViewDoc *)doc, &prefs);
+    if (status != QW_STATUS_OK)
+        return (int)status;
+    out_prefs->hide_toolbar = prefs.hide_toolbar;
+    out_prefs->hide_menubar = prefs.hide_menubar;
+    out_prefs->hide_window_ui = prefs.hide_window_ui;
+    out_prefs->fit_window = prefs.fit_window;
+    out_prefs->display_doc_title = prefs.display_doc_title;
+    out_prefs->direction = prefs.direction;
+    out_prefs->print_scaling_none = prefs.print_scaling_none;
+    return QWV_STATUS_OK;
 }
 
-QWV_API int qwv_operation_state(unsigned long long operation_id,
-                                int *out_state, int *out_status) {
-    return qw_pdf_view_op_state((QwPdfViewOpId)operation_id, out_state,
-                                out_status);
+void qwv_page_labels_free(QwvPageLabelRange *ranges, size_t count) {
+    size_t i;
+    if (ranges == NULL)
+        return;
+    for (i = 0u; i < count; ++i)
+        free(ranges[i].prefix);
+    free(ranges);
 }
 
-QWV_API int qwv_operation_release(unsigned long long operation_id) {
-    return qw_pdf_view_op_release((QwPdfViewOpId)operation_id);
-}
-
-/*
- * 与 qwv_raster_page() 相同的渲染，但支持单次操作取消与显式允许截断：
- *   allow_truncated=0 且超 max_pixels -> ERR_RESOURCE_LIMIT(-11)，不分配像素；
- *   allow_truncated=1 -> 返回顶部且 truncated 未在 ABI 2 输出中，调用端需
- *   用 U02 的 report/ex 读取 truncated（本入口只为组合取消与预算语义）。
- * operation_id=0 表示无取消语义（等价旧入口 + allow_truncated）。
- */
-QWV_API int qwv_raster_page_cancellable(
-    void *doc, size_t index, double scale, size_t max_pixels,
-    int allow_truncated, unsigned long long operation_id,
-    unsigned char **out_pixels, int *out_width, int *out_height,
-    size_t *out_bytes, size_t *out_skipped) {
-    QwPdfRasterOptions options;
-    QwPdfRasterImage image;
+int qwv_page_labels(void *doc, QwvPageLabelRange **out_ranges,
+                    size_t *out_count) {
+    QwPdfViewPageLabel *items = NULL;
+    QwvPageLabelRange *ranges = NULL;
+    size_t count = 0u;
+    size_t i;
     QwStatus status;
 
-    if (doc == NULL || out_pixels == NULL || out_width == NULL ||
-        out_height == NULL || scale <= 0.0 ||
-        (allow_truncated != 0 && allow_truncated != 1)) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    *out_pixels = NULL;
-    *out_width = 0;
-    *out_height = 0;
-    if (out_bytes != NULL) *out_bytes = 0;
-    if (out_skipped != NULL) *out_skipped = 0;
-
-    status = qw_pdf_raster_options_init(&options);
-    if (status != QW_STATUS_OK) return (int)status;
-    options.scale = scale;
-    options.max_pixels = max_pixels;
-    options.background = 0xFFFFFFFFu;
-    options.allow_truncated = allow_truncated ? 1 : 0;
-
-    memset(&image, 0, sizeof(image));
-    status = qw_pdf_raster_page_op((const QwPdfViewDoc *)doc, index, &options,
-                                   (QwPdfViewOpId)operation_id, &image);
-    if (status != QW_STATUS_OK) {
-        qw_pdf_raster_image_free(&image);
+    if (out_ranges == NULL || out_count == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    *out_ranges = NULL;
+    *out_count = 0u;
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    status = qw_pdf_view_page_labels((const QwPdfViewDoc *)doc, &items, &count);
+    if (status != QW_STATUS_OK)
         return (int)status;
+    if (count == 0u) {
+        qw_pdf_view_page_labels_free(items, count);
+        return QWV_STATUS_OK;
     }
-    *out_pixels = image.pixels;
-    *out_width = image.width;
-    *out_height = image.height;
-    if (out_bytes != NULL) *out_bytes = image.bytes;
-    if (out_skipped != NULL) *out_skipped = image.ops_skipped;
-    return (int)QW_STATUS_OK;
+    ranges = (QwvPageLabelRange *)calloc(count, sizeof(*ranges));
+    if (ranges == NULL) {
+        qw_pdf_view_page_labels_free(items, count);
+        return QWV_STATUS_ERR_OUT_OF_MEMORY;
+    }
+    for (i = 0u; i < count; ++i) {
+        ranges[i].start_page = items[i].start_page;
+        ranges[i].style = items[i].style;
+        ranges[i].start_number = items[i].start_number;
+        ranges[i].prefix =
+            qwv_strdup(items[i].prefix != NULL ? items[i].prefix : "");
+        if (ranges[i].prefix == NULL) {
+            qwv_page_labels_free(ranges, count);
+            qw_pdf_view_page_labels_free(items, count);
+            return QWV_STATUS_ERR_OUT_OF_MEMORY;
+        }
+    }
+    qw_pdf_view_page_labels_free(items, count);
+    *out_ranges = ranges;
+    *out_count = count;
+    return QWV_STATUS_OK;
 }
 
-/*
- * 与 qwv_raster_page 相同的渲染，但额外支持 allow_truncated，并返回
- * truncated / ops_applied / coverage。旧函数仍固定不允许截断。
- * 成功时 out_report->pixels 由调用方用 qwv_raster_report_free 释放；
- * 失败时 *out_report 已清零，不分配像素。struct_size 必须不小于当前
- * 结构体大小；更大的调用方结构体可传入，本版本只写已知字段。
- */
-QWV_API int qwv_raster_page_report(void *doc, size_t index, double scale,
-                                   size_t max_pixels, int allow_truncated,
-                                   QwvRasterReport *out_report) {
-    size_t struct_size;
+static size_t qwv_outline_count(const QwPdfViewOutlineItem *items,
+                                size_t count) {
+    size_t total = count;
+    size_t i;
+    for (i = 0u; i < count; i++)
+        total += qwv_outline_count(items[i].children, items[i].child_count);
+    return total;
+}
 
-    if (doc == NULL || out_report == NULL ||
-        out_report->struct_size < sizeof(*out_report) || scale <= 0.0) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+static size_t qwv_outline_fill(const QwPdfViewOutlineItem *items, size_t count,
+                               int depth, QwvOutlineEntry *out, size_t pos) {
+    size_t i;
+    for (i = 0u; i < count; i++) {
+        out[pos].title = qwv_strdup(items[i].title);
+        out[pos].page_index = items[i].page_index;
+        out[pos].depth = depth;
+        out[pos].has_destination = items[i].has_destination;
+        out[pos].has_xy = items[i].has_xy;
+        out[pos].x = items[i].x;
+        out[pos].y = items[i].y;
+        pos++;
+        if (items[i].child_count > 0u)
+            pos = qwv_outline_fill(items[i].children, items[i].child_count,
+                                   depth + 1, out, pos);
     }
-    struct_size = out_report->struct_size;
-    memset(out_report, 0, sizeof(*out_report));
-    out_report->struct_size = struct_size;
+    return pos;
+}
 
-    QwPdfRasterOptions options;
-    QwStatus status = qw_pdf_raster_options_init(&options);
-    if (status != QW_STATUS_OK) {
-        free(out_report->pixels);
-        out_report->pixels = NULL;
+int qwv_outline(void *doc, QwvOutlineEntry **out_entries,
+                size_t *out_count) {
+    QwPdfViewOutlineItem *items = NULL;
+    QwvOutlineEntry *entries;
+    size_t count = 0u;
+    size_t total;
+    QwStatus status;
+
+    if (doc == NULL || out_entries == NULL || out_count == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    *out_entries = NULL;
+    *out_count = 0u;
+    status = qw_pdf_view_outline((const QwPdfViewDoc *)doc, &items, &count);
+    if (status != QW_STATUS_OK)
         return (int)status;
+    if (count == 0u) {
+        qw_pdf_view_outline_free(items, count);
+        return QWV_STATUS_OK;
     }
-    options.scale = scale;
-    options.max_pixels = max_pixels;
-    options.background = 0xFFFFFFFFu;
-    options.allow_truncated = allow_truncated ? 1 : 0;
+    total = qwv_outline_count(items, count);
+    entries = (QwvOutlineEntry *)calloc(total, sizeof(*entries));
+    if (entries == NULL) {
+        qw_pdf_view_outline_free(items, count);
+        return QWV_STATUS_ERR_OUT_OF_MEMORY;
+    }
+    qwv_outline_fill(items, count, 0, entries, 0);
+    qw_pdf_view_outline_free(items, count);
+    *out_entries = entries;
+    *out_count = total;
+    return QWV_STATUS_OK;
+}
 
-    QwPdfRasterImage image;
-    memset(&image, 0, sizeof(image));
-    status = qw_pdf_raster_page((const QwPdfViewDoc *)doc, index, &options,
-                                &image);
-    if (status != QW_STATUS_OK) {
-        /* Defensive: the raster entry releases its own image on failure, but a
-         * future path that attached pixels before failing must not leak. */
-        qw_pdf_raster_image_free(&image);
-        free(out_report->pixels);
-        out_report->pixels = NULL;
+void qwv_outline_free(QwvOutlineEntry *entries, size_t count) {
+    size_t i;
+    if (entries == NULL)
+        return;
+    for (i = 0u; i < count; i++)
+        free(entries[i].title);
+    free(entries);
+}
+
+int qwv_page_content_flags(void *doc, size_t index,
+                           QwvPageContentFlags *out_flags) {
+    QwPdfViewPageContentFlags view;
+    QwStatus status;
+    int gate;
+    if (!qwv_gate(out_flags, sizeof(*out_flags), 0u, &gate))
+        return gate;
+    memset(out_flags, 0, sizeof(*out_flags));
+    qwv_set_gate(out_flags, sizeof(*out_flags));
+    out_flags->has_text = -1;
+    out_flags->has_visible_text = -1;
+    out_flags->has_searchable_text = -1;
+    out_flags->has_transparency = -1;
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    memset(&view, 0, sizeof(view));
+    view.struct_size = sizeof(view);
+    status = qw_pdf_view_page_content_flags((const QwPdfViewDoc *)doc, index,
+                                            &view);
+    if (status != QW_STATUS_OK)
         return (int)status;
-    }
-
-    out_report->pixels = image.pixels;
-    out_report->width = image.width;
-    out_report->height = image.height;
-    out_report->bytes = image.bytes;
-    out_report->ops_applied = image.ops_applied;
-    out_report->ops_skipped = image.ops_skipped;
-    out_report->truncated = image.truncated ? 1 : 0;
-    out_report->coverage = qw_pdf_raster_diagnostic_coverage();
-    out_report->annotations_missing_appearance = 0;
-    out_report->widgets_missing_appearance = 0;
-    out_report->needs_appearances = 0;
-    return (int)QW_STATUS_OK;
+    out_flags->has_text = view.has_text;
+    out_flags->has_visible_text = view.has_visible_text;
+    out_flags->has_searchable_text = view.has_searchable_text;
+    out_flags->has_transparency = view.has_transparency;
+    out_flags->unknown_reason = view.unknown_reason;
+    return QWV_STATUS_OK;
 }
 
-QWV_API void qwv_raster_report_free(QwvRasterReport *report) {
-    if (report == NULL) return;
-    size_t struct_size = report->struct_size;
-    free(report->pixels);
-    memset(report, 0, sizeof(*report));
-    report->struct_size = struct_size;
+int qwv_page_analysis(void *doc, size_t index,
+                      QwvPageAnalysis *out_analysis) {
+    QwPdfPageAnalysisInfo info;
+    QwStatus status;
+    int gate;
+    if (!qwv_gate(out_analysis, sizeof(*out_analysis), 0u, &gate))
+        return gate;
+    memset(out_analysis, 0, sizeof(*out_analysis));
+    qwv_set_gate(out_analysis, sizeof(*out_analysis));
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    memset(&info, 0, sizeof(info));
+    info.struct_size = sizeof(info);
+    status = qw_pdf_view_page_analysis((const QwPdfViewDoc *)doc, index,
+                                       &info, NULL);
+    if (status != QW_STATUS_OK)
+        return (int)status;
+    out_analysis->page_index = info.page_index;
+    out_analysis->page_count = info.page_count;
+    out_analysis->page_class = (QwvPageClass)info.page_class;
+    out_analysis->confidence = (QwvPageConfidence)info.confidence;
+    out_analysis->flags = info.flags;
+    out_analysis->flags2 = info.flags2;
+    out_analysis->cluster_count = info.cluster_count;
+    out_analysis->visible_cluster_count = info.visible_cluster_count;
+    out_analysis->hidden_cluster_count = info.hidden_cluster_count;
+    out_analysis->unknown_cluster_count = info.unknown_cluster_count;
+    out_analysis->blank_cluster_count = info.blank_cluster_count;
+    out_analysis->unmapped_cluster_count = info.unmapped_cluster_count;
+    out_analysis->glyphless_cluster_count = info.glyphless_cluster_count;
+    out_analysis->type3_cluster_count = info.type3_cluster_count;
+    out_analysis->tr_hidden_cluster_count = info.tr_hidden_cluster_count;
+    out_analysis->color_hidden_cluster_count =
+        info.color_hidden_cluster_count;
+    out_analysis->alpha_hidden_cluster_count =
+        info.alpha_hidden_cluster_count;
+    out_analysis->geometry_hidden_cluster_count =
+        info.geometry_hidden_cluster_count;
+    out_analysis->layer_hidden_cluster_count =
+        info.layer_hidden_cluster_count;
+    out_analysis->covered_hidden_cluster_count =
+        info.covered_hidden_cluster_count;
+    out_analysis->tiny_or_zero_cluster_count =
+        info.tiny_or_zero_cluster_count;
+    out_analysis->visible_overlap_cluster_count =
+        info.visible_overlap_cluster_count;
+    out_analysis->hidden_duplicate_cluster_count =
+        info.hidden_duplicate_cluster_count;
+    out_analysis->duplicate_group_count = info.duplicate_group_count;
+    out_analysis->actual_text_span_count = info.actual_text_span_count;
+    out_analysis->marked_content_count = info.marked_content_count;
+    out_analysis->mcid_count = info.mcid_count;
+    out_analysis->struct_element_count = info.struct_element_count;
+    out_analysis->conflict_count = info.conflict_count;
+    out_analysis->image_count = info.image_count;
+    out_analysis->page_covering_image_count =
+        info.page_covering_image_count;
+    out_analysis->visible_text_bytes = info.visible_text_bytes;
+    out_analysis->hidden_text_bytes = info.hidden_text_bytes;
+    out_analysis->ocr_text_bytes = info.ocr_text_bytes;
+    out_analysis->unknown_text_bytes = info.unknown_text_bytes;
+    out_analysis->searchable_text_bytes = info.searchable_text_bytes;
+    out_analysis->all_text_bytes = info.all_text_bytes;
+    out_analysis->page_image_coverage = info.page_image_coverage;
+    out_analysis->diagnostic_count = info.diagnostic_count;
+    return QWV_STATUS_OK;
 }
 
-QWV_API int qwv_raster_abi_version(void) {
-    return (int)qw_pdf_raster_abi_version();
-}
+/* ------------------------------------------------------------------ */
+/* Raster and cancellation                                             */
 
 static int qwv_display_rect_to_viewport(const QwPdfViewPageInfo *info,
                                         double x, double y, double width,
@@ -573,16 +834,14 @@ static int qwv_display_rect_to_viewport(const QwPdfViewPageInfo *info,
 
     if (!isfinite(x) || !isfinite(y) || !isfinite(width) ||
         !isfinite(height) || !(width > 0.0) || !(height > 0.0) ||
-        !(page_w > 0.0) || !(page_h > 0.0)) {
+        !(page_w > 0.0) || !(page_h > 0.0))
         return 0;
-    }
     x0 = x > 0.0 ? x : 0.0;
     y0 = y > 0.0 ? y : 0.0;
     x1 = x + width < page_w ? x + width : page_w;
     y1 = y + height < page_h ? y + height : page_h;
-    if (!(x1 > x0) || !(y1 > y0)) {
+    if (!(x1 > x0) || !(y1 > y0))
         return 0;
-    }
     sy0 = (page_h - y1) / uu;
     sy1 = (page_h - y0) / uu;
     sx0 = x0 / uu;
@@ -615,396 +874,167 @@ static int qwv_display_rect_to_viewport(const QwPdfViewPageInfo *info,
     return 1;
 }
 
-/*
- * Unified region + budget + purpose + cancellation renderer. purpose 0 keeps
- * the historical painting; 1/2 use the U03 purpose-aware entry and fill the
- * appended U03 fields. operation_id 0 keeps the historical synchronous call;
- * a non-zero id binds the U07 cancellation token before page/security/budget
- * work, so a pre-cancelled operation returns -12 first. All outputs are
- * returned in one call; the report owns the pixels and is released with
- * qwv_raster_report_free().
- *
- * `request->struct_size` must equal sizeof(QwvRasterRequest); the report only
- * requires struct_size >= sizeof(QwvRasterReport) and keeps the caller's value
- * (the same append-only rule as qwv_raster_page_report()).
- */
-QWV_API int qwv_raster_page_ex(void *doc, size_t index,
-                               const QwvRasterRequest *request,
-                               QwvRasterReport *out_report) {
-    QwPdfViewPageInfo info;
+int qwv_raster(void *doc, size_t page_index, const QwvRasterRequest *request,
+               QwvRasterReport *out_report) {
     QwPdfRasterOptions options;
     QwPdfRasterImage image;
     QwPdfRasterDiagnostics diagnostics;
     QwPdfViewCancel *previous = NULL;
     QwPdfViewOpId op = QW_PDF_VIEW_OP_NONE;
-    size_t report_size;
+    QwPdfPurpose purpose = QW_PDF_PURPOSE_VIEW;
+    size_t max_pixels = 0u;
+    double scale = 1.0;
+    int allow_truncated = 0;
+    int has_region = 0;
+    double region_x = 0.0, region_y = 0.0, region_w = 0.0, region_h = 0.0;
+    uint64_t operation_id = 0u;
     QwStatus status;
+    int gate;
 
-    if (doc == NULL || request == NULL || out_report == NULL) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    if (request->struct_size != sizeof(*request) ||
-        out_report->struct_size < sizeof(*out_report)) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    report_size = out_report->struct_size;
+    if (out_report == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    if (!qwv_gate(out_report, sizeof(*out_report), 0u, &gate))
+        return gate;
     memset(out_report, 0, sizeof(*out_report));
-    out_report->struct_size = report_size;
-    if (!isfinite(request->scale) || !(request->scale > 0.0) ||
-        (request->allow_truncated != 0 && request->allow_truncated != 1) ||
-        (request->has_region != 0 && request->has_region != 1) ||
-        (request->purpose != QWV_RASTER_REQUEST_LEGACY &&
-         request->purpose != QWV_RASTER_REQUEST_VIEW &&
-         request->purpose != QWV_RASTER_REQUEST_PRINT)) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    qwv_set_gate(out_report, sizeof(*out_report));
+    if (request != NULL) {
+        if (!qwv_gate(request, sizeof(*request), 0u, &gate))
+            return gate;
+        if (request->reserved2 != 0u ||
+            (request->flags & ~QWV_RASTER_FLAG_ALLOW_TRUNCATED) != 0u ||
+            (request->purpose != QWV_RASTER_PURPOSE_VIEW &&
+             request->purpose != QWV_RASTER_PURPOSE_PRINT) ||
+            !isfinite(request->scale) || !(request->scale > 0.0) ||
+            (request->has_region != 0 && request->has_region != 1))
+            return QWV_STATUS_ERR_INVALID_ARGUMENT;
+        if (request->has_region == 0 &&
+            (request->region_x != 0.0 || request->region_y != 0.0 ||
+             request->region_width != 0.0 || request->region_height != 0.0))
+            return QWV_STATUS_ERR_INVALID_ARGUMENT;
+        purpose = (QwPdfPurpose)request->purpose;
+        scale = request->scale;
+        max_pixels = request->max_pixels;
+        allow_truncated =
+            (request->flags & QWV_RASTER_FLAG_ALLOW_TRUNCATED) != 0u;
+        has_region = request->has_region;
+        region_x = request->region_x;
+        region_y = request->region_y;
+        region_w = request->region_width;
+        region_h = request->region_height;
+        operation_id = request->operation_id;
     }
-    if (request->has_region == 0 &&
-        (request->region_x != 0.0 || request->region_y != 0.0 ||
-         request->region_width != 0.0 || request->region_height != 0.0)) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    if (request->operation_id != 0u) {
-        op = (QwPdfViewOpId)request->operation_id;
+    if (doc == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    if (operation_id != 0u) {
+        op = (QwPdfViewOpId)operation_id;
         status = qw_pdf_view_op_enter(op, &previous);
-        if (status != QW_STATUS_OK) {
+        if (status != QW_STATUS_OK)
             return (int)status;
-        }
     }
     status = qw_pdf_raster_options_init(&options);
     if (status != QW_STATUS_OK) {
-        if (request->operation_id != 0u) {
+        if (operation_id != 0u)
             qw_pdf_view_op_leave(op, previous, status);
-        }
         return (int)status;
     }
-    options.scale = request->scale;
-    options.max_pixels = request->max_pixels;
+    options.scale = scale;
+    options.max_pixels = max_pixels;
     options.background = 0xFFFFFFFFu;
-    options.allow_truncated = request->allow_truncated;
-
-    if (request->has_region) {
-        memset(&info, 0, sizeof(info));
-        status = qw_pdf_view_page_info((const QwPdfViewDoc *)doc, index, &info);
+    options.allow_truncated = allow_truncated;
+    if (purpose == QW_PDF_PURPOSE_PRINT) {
+        QwPdfViewSecurityInfo security;
+        memset(&security, 0, sizeof(security));
+        security.struct_size = sizeof(security);
+        status = qw_pdf_view_security_info((const QwPdfViewDoc *)doc,
+                                            &security);
+        if (status == QW_STATUS_OK &&
+            security.print_permission !=
+                QW_PDF_VIEW_PRINT_PERMISSION_ALLOWED &&
+            security.print_permission !=
+                QW_PDF_VIEW_PRINT_PERMISSION_REDUCED_QUALITY)
+            status = QW_STATUS_ERR_SECURITY;
         if (status != QW_STATUS_OK) {
-            if (request->operation_id != 0u) {
+            if (operation_id != 0u)
                 qw_pdf_view_op_leave(op, previous, status);
-            }
             return (int)status;
         }
-        if (!qwv_display_rect_to_viewport(&info, request->region_x,
-                                          request->region_y,
-                                          request->region_width,
-                                          request->region_height, &options)) {
-            if (request->operation_id != 0u) {
-                qw_pdf_view_op_leave(op, previous,
-                                     QW_STATUS_ERR_INVALID_ARGUMENT);
-            }
-            return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    if (has_region) {
+        QwPdfViewPageInfo info;
+        memset(&info, 0, sizeof(info));
+        info.struct_size = sizeof(info);
+        status = qw_pdf_view_page_info((const QwPdfViewDoc *)doc, page_index,
+                                       &info);
+        if (status == QW_STATUS_OK &&
+            !qwv_display_rect_to_viewport(&info, region_x, region_y, region_w,
+                                          region_h, &options))
+            status = QW_STATUS_ERR_INVALID_ARGUMENT;
+        if (status != QW_STATUS_OK) {
+            if (operation_id != 0u)
+                qw_pdf_view_op_leave(op, previous, status);
+            return (int)status;
         }
     }
-
     memset(&image, 0, sizeof(image));
     memset(&diagnostics, 0, sizeof(diagnostics));
-    if (request->purpose == QWV_RASTER_REQUEST_LEGACY) {
-        status = qw_pdf_raster_page((const QwPdfViewDoc *)doc, index,
-                                    &options, &image);
-    } else {
-        QwPdfPurpose purpose = request->purpose == QWV_RASTER_REQUEST_PRINT
-                                   ? QW_PDF_PURPOSE_PRINT
-                                   : QW_PDF_PURPOSE_VIEW;
-        status = qw_pdf_raster_page_for_purpose((const QwPdfViewDoc *)doc,
-                                                index, purpose, &options,
-                                                &image, &diagnostics);
-    }
-    if (request->operation_id != 0u) {
+    status = qw_pdf_raster_page_for_purpose((const QwPdfViewDoc *)doc,
+                                            page_index, purpose, &options,
+                                            &image, &diagnostics);
+    if (operation_id != 0u)
         qw_pdf_view_op_leave(op, previous, status);
-    }
     if (status != QW_STATUS_OK) {
         qw_pdf_raster_image_free(&image);
+        memset(out_report, 0, sizeof(*out_report));
+        qwv_set_gate(out_report, sizeof(*out_report));
         return (int)status;
     }
+    out_report->purpose = (QwvRasterPurpose)purpose;
+    out_report->flags = image.truncated ? QWV_RASTER_REPORT_FLAG_TRUNCATED : 0u;
     out_report->pixels = image.pixels;
     out_report->width = image.width;
     out_report->height = image.height;
     out_report->bytes = image.bytes;
     out_report->ops_applied = image.ops_applied;
     out_report->ops_skipped = image.ops_skipped;
-    out_report->truncated = image.truncated ? 1 : 0;
     out_report->coverage = qw_pdf_raster_diagnostic_coverage();
     out_report->annotations_missing_appearance =
         diagnostics.annotations_missing_appearance;
     out_report->widgets_missing_appearance =
         diagnostics.widgets_missing_appearance;
     out_report->needs_appearances = diagnostics.needs_appearances;
-    return (int)QW_STATUS_OK;
+    return QWV_STATUS_OK;
 }
 
-QWV_API void qwv_close(void *doc) {
-    if (doc != NULL) qw_pdf_view_close((QwPdfViewDoc *)doc);
+void qwv_raster_free(QwvRasterReport *report) {
+    if (report == NULL)
+        return;
+    free(report->pixels);
+    memset(report, 0, sizeof(*report));
+    qwv_set_gate(report, sizeof(*report));
 }
 
-/* ------------------------------------------------------------------ */
-/* 目录（压平成深度优先数组）                                            */
-
-static size_t qwv_outline_count(const QwPdfViewOutlineItem *items, size_t count) {
-    size_t total = count;
-    for (size_t i = 0; i < count; i++) {
-        total += qwv_outline_count(items[i].children, items[i].child_count);
-    }
-    return total;
-}
-
-static size_t qwv_outline_fill(const QwPdfViewOutlineItem *items, size_t count,
-                               int depth, QwvOutlineEntry *out, size_t pos) {
-    for (size_t i = 0; i < count; i++) {
-        out[pos].title = qwv_strdup(items[i].title);
-        out[pos].page_index = items[i].page_index;
-        out[pos].depth = depth;
-        out[pos].has_destination = items[i].has_destination;
-        out[pos].has_xy = items[i].has_xy;
-        out[pos].x = items[i].x;
-        out[pos].y = items[i].y;
-        pos++;
-        if (items[i].child_count > 0) {
-            pos = qwv_outline_fill(items[i].children, items[i].child_count,
-                                   depth + 1, out, pos);
-        }
-    }
-    return pos;
-}
-
-QWV_API int qwv_outline(void *doc, QwvOutlineEntry **out_entries, size_t *out_count) {
-    if (doc == NULL || out_entries == NULL || out_count == NULL) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    *out_entries = NULL;
-    *out_count = 0;
-
-    QwPdfViewOutlineItem *items = NULL;
-    size_t count = 0;
-    QwStatus status = qw_pdf_view_outline((const QwPdfViewDoc *)doc, &items, &count);
-    if (status != QW_STATUS_OK) return (int)status;
-    if (count == 0) {
-        qw_pdf_view_outline_free(items, count);
-        return (int)QW_STATUS_OK;
-    }
-
-    size_t total = qwv_outline_count(items, count);
-    QwvOutlineEntry *entries = (QwvOutlineEntry *)calloc(total, sizeof(QwvOutlineEntry));
-    if (entries == NULL) {
-        qw_pdf_view_outline_free(items, count);
-        return (int)QW_STATUS_ERR_OUT_OF_MEMORY;
-    }
-    qwv_outline_fill(items, count, 0, entries, 0);
-    qw_pdf_view_outline_free(items, count);
-
-    *out_entries = entries;
-    *out_count = total;
-    return (int)QW_STATUS_OK;
-}
-
-QWV_API void qwv_outline_free(QwvOutlineEntry *entries, size_t count) {
-    if (entries == NULL) return;
-    for (size_t i = 0; i < count; i++) free(entries[i].title);
-    free(entries);
-}
-
-/* ------------------------------------------------------------------ */
-/* 页文本（压平成 run 数组；坐标 y 向上）                                */
-
-QWV_API int qwv_page_text(void *doc, size_t index, QwvTextRun **out_runs,
-                         size_t *out_count) {
-    if (doc == NULL || out_runs == NULL || out_count == NULL) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    *out_runs = NULL;
-    *out_count = 0;
-
-    QwPdfViewPageText text;
-    memset(&text, 0, sizeof(text));
-    text.struct_size = sizeof(text);
-    QwStatus status = qw_pdf_view_page_text((QwPdfViewDoc *)doc, index, &text);
-    if (status != QW_STATUS_OK) return (int)status;
-    if (text.run_count == 0) {
-        qw_pdf_view_page_text_free(&text);
-        return (int)QW_STATUS_OK;
-    }
-
-    QwvTextRun *runs = (QwvTextRun *)calloc(text.run_count, sizeof(QwvTextRun));
-    if (runs == NULL) {
-        qw_pdf_view_page_text_free(&text);
-        return (int)QW_STATUS_ERR_OUT_OF_MEMORY;
-    }
-    for (size_t i = 0; i < text.run_count; i++) {
-        const QwPdfViewRun *run = &text.runs[i];
-        runs[i].x0 = run->bbox.x0;
-        runs[i].y0 = run->bbox.y0;
-        runs[i].x1 = run->bbox.x1;
-        runs[i].y1 = run->bbox.y1;
-        runs[i].text = qwv_strdup(run->text);
-        runs[i].font_name = qwv_strdup(run->font_name);
-        runs[i].font_size = run->font_size;
-        runs[i].color = run->color;
-        runs[i].line_id = run->line_id;
-        runs[i].is_image = run->is_image;
-    }
-    const size_t run_count = text.run_count;
-    qw_pdf_view_page_text_free(&text);
-
-    *out_runs = runs;
-    *out_count = run_count;
-    return (int)QW_STATUS_OK;
-}
-
-QWV_API void qwv_page_text_free(QwvTextRun *runs, size_t count) {
-    if (runs == NULL) return;
-    for (size_t i = 0; i < count; i++) {
-        free(runs[i].text);
-        free(runs[i].font_name);
-    }
-    free(runs);
-}
-
-/* ------------------------------------------------------------------ */
-/* 页面几何、查看器偏好与逻辑页码（ABI 2 追加能力）                      */
-
-QWV_API int qwv_page_info_ex(void *doc, size_t index, QwvPageInfoEx *out_info) {
-    if (out_info == NULL || out_info->struct_size < sizeof(*out_info)) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    memset(out_info, 0, sizeof(*out_info));
-    out_info->struct_size = sizeof(*out_info);
-    if (doc == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-
-    QwPdfViewPageInfo info;
-    memset(&info, 0, sizeof(info));
-    QwStatus status = qw_pdf_view_page_info((const QwPdfViewDoc *)doc, index,
-                                            &info);
-    if (status != QW_STATUS_OK) return (int)status;
-
-    out_info->index = info.index;
-    out_info->media_x0 = info.media_box.x0;
-    out_info->media_y0 = info.media_box.y0;
-    out_info->media_x1 = info.media_box.x1;
-    out_info->media_y1 = info.media_box.y1;
-    out_info->crop_x0 = info.crop_box.x0;
-    out_info->crop_y0 = info.crop_box.y0;
-    out_info->crop_x1 = info.crop_box.x1;
-    out_info->crop_y1 = info.crop_box.y1;
-    out_info->width = info.width;
-    out_info->height = info.height;
-    out_info->user_unit = info.user_unit;
-    out_info->has_crop_box = info.has_crop_box;
-    out_info->rotation = info.rotation;
-    return (int)QW_STATUS_OK;
-}
-
-QWV_API int qwv_view_preferences(void *doc, QwvViewPreferences *out_prefs) {
-    if (out_prefs == NULL || out_prefs->struct_size < sizeof(*out_prefs)) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    memset(out_prefs, 0, sizeof(*out_prefs));
-    out_prefs->struct_size = sizeof(*out_prefs);
-    if (doc == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-
-    QwPdfViewPreferences prefs;
-    memset(&prefs, 0, sizeof(prefs));
-    QwStatus status = qw_pdf_view_preferences((const QwPdfViewDoc *)doc,
-                                              &prefs);
-    if (status != QW_STATUS_OK) return (int)status;
-
-    out_prefs->hide_toolbar = prefs.hide_toolbar;
-    out_prefs->hide_menubar = prefs.hide_menubar;
-    out_prefs->hide_window_ui = prefs.hide_window_ui;
-    out_prefs->fit_window = prefs.fit_window;
-    out_prefs->display_doc_title = prefs.display_doc_title;
-    out_prefs->direction = prefs.direction;
-    out_prefs->print_scaling_none = prefs.print_scaling_none;
-    return (int)QW_STATUS_OK;
-}
-
-QWV_API void qwv_page_labels_free(QwvPageLabelRange *ranges, size_t count) {
-    size_t i;
-    if (ranges == NULL) return;
-    for (i = 0u; i < count; ++i) {
-        free(ranges[i].prefix);
-    }
-    free(ranges);
-}
-
-QWV_API int qwv_page_labels(void *doc, QwvPageLabelRange **out_ranges,
-                            size_t *out_count) {
-    QwPdfViewPageLabel *items = NULL;
-    QwvPageLabelRange *ranges = NULL;
-    size_t count = 0u;
-    size_t i;
+int qwv_operation_open(uint64_t *out_operation_id) {
+    QwPdfViewOpId op = QW_PDF_VIEW_OP_NONE;
     QwStatus status;
-
-    if (out_ranges == NULL || out_count == NULL) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    *out_ranges = NULL;
-    *out_count = 0u;
-    if (doc == NULL) return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-
-    status = qw_pdf_view_page_labels((const QwPdfViewDoc *)doc, &items, &count);
-    if (status != QW_STATUS_OK) return (int)status;
-    if (count == 0u) {
-        qw_pdf_view_page_labels_free(items, count);
-        return (int)QW_STATUS_OK;
-    }
-    ranges = (QwvPageLabelRange *)calloc(count, sizeof(*ranges));
-    if (ranges == NULL) {
-        qw_pdf_view_page_labels_free(items, count);
-        return (int)QW_STATUS_ERR_OUT_OF_MEMORY;
-    }
-    for (i = 0u; i < count; ++i) {
-        ranges[i].start_page = items[i].start_page;
-        ranges[i].style = items[i].style;
-        ranges[i].start_number = items[i].start_number;
-        ranges[i].prefix =
-            qwv_strdup(items[i].prefix != NULL ? items[i].prefix : "");
-        if (ranges[i].prefix == NULL) {
-            qwv_page_labels_free(ranges, count);
-            qw_pdf_view_page_labels_free(items, count);
-            return (int)QW_STATUS_ERR_OUT_OF_MEMORY;
-        }
-    }
-    qw_pdf_view_page_labels_free(items, count);
-    *out_ranges = ranges;
-    *out_count = count;
-    return (int)QW_STATUS_OK;
+    if (out_operation_id == NULL)
+        return QWV_STATUS_ERR_INVALID_ARGUMENT;
+    *out_operation_id = 0u;
+    status = qw_pdf_view_op_open(&op);
+    if (status == QW_STATUS_OK)
+        *out_operation_id = (uint64_t)op;
+    return (int)status;
 }
 
-QWV_API int qwv_page_content_flags(void *doc, size_t index,
-                                   QwvPageContentFlags *out_flags) {
-    QwPdfViewPageContentFlags view;
-    QwStatus status;
-
-    if (out_flags == NULL ||
-        out_flags->struct_size < sizeof(QwvPageContentFlags)) {
-        return (int)QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    memset(&view, 0, sizeof(view));
-    status = qw_pdf_view_page_content_flags((const QwPdfViewDoc *)doc, index,
-                                            &view);
-    out_flags->struct_size = sizeof(QwvPageContentFlags);
-    if (status != QW_STATUS_OK) {
-        out_flags->has_text = -1;
-        out_flags->has_visible_text = -1;
-        out_flags->has_searchable_text = -1;
-        out_flags->has_transparency = -1;
-        out_flags->unknown_reason = 0;
-        return (int)status;
-    }
-    out_flags->has_text = view.has_text;
-    out_flags->has_visible_text = view.has_visible_text;
-    out_flags->has_searchable_text = view.has_searchable_text;
-    out_flags->has_transparency = view.has_transparency;
-    out_flags->unknown_reason = view.unknown_reason;
-    return (int)QW_STATUS_OK;
+int qwv_operation_cancel(uint64_t operation_id) {
+    return qw_pdf_view_op_cancel((QwPdfViewOpId)operation_id);
 }
 
-QWV_API int qwv_abi_version(void) {
-    return QWV_ABI_VERSION;
+int qwv_operation_state(uint64_t operation_id, int *out_state,
+                        int *out_status) {
+    return qw_pdf_view_op_state((QwPdfViewOpId)operation_id, out_state,
+                                out_status);
+}
+
+int qwv_operation_release(uint64_t operation_id) {
+    return qw_pdf_view_op_release((QwPdfViewOpId)operation_id);
 }

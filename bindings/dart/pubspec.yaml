@@ -1,6 +1,6 @@
 name: quirewise_pdf
-description: Dart FFI bindings for the Quirewise PDF SDK.
-version: 0.64.0
+description: Dart FFI bindings for the Quirewise PDF SDK shared library ABI 3.
+version: 0.65.0
 publish_to: none
 environment:
   sdk: ^3.11.0

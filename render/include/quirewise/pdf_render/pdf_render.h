@@ -18,6 +18,7 @@
  */
 
 #include "quirewise/pdf_view/pdf_view.h"
+#include "quirewise/pdf_view/pdf_view_layout.h"
 #include "quirewise/types/status.h"
 
 #include <stddef.h>
@@ -28,10 +29,10 @@ extern "C" {
 #endif
 
 /* Bumped only for ABI-incompatible changes to the declarations below. */
-#define QUIREWISE_PDF_RENDER_ABI_VERSION 22u
+#define QUIREWISE_PDF_RENDER_ABI_VERSION 23u
 
 /* Display list version; consumers reject versions they do not know. */
-#define QW_PDF_DISPLAY_LIST_VERSION 21u
+#define QW_PDF_DISPLAY_LIST_VERSION 22u
 
 /*
  * Bits for QwPdfDisplayList.flags (previously reserved). A legacy
@@ -97,7 +98,36 @@ typedef struct QwPdfRenderGlyph {
     uint16_t advance;
 } QwPdfRenderGlyph;
 
-/* One text string in the display list's string blob. */
+/*
+ * One text string in the display list's string blob.
+ *
+ * Text reached through the unified page layout sets
+ * QW_PDF_RENDER_TEXT_FLAG_LAYOUT and carries a slice of the display list's
+ * layout_glyphs table: each entry names the layout glyph (id == paint_index), its
+ * owning cluster, source byte range and page-space placement matrix. The
+ * layout glyph table is authoritative for drawing; the legacy strings/glyphs
+ * tables are not consulted for such an entry. Legacy text entries (for
+ * example Type 3 CharProcs, annotation appearance streams and pattern tiles,
+ * which layout does not cover) keep the layout flag clear and the legacy
+ * glyph/font tables valid.
+ */
+#define QW_PDF_RENDER_TEXT_FLAG_LAYOUT 1u
+
+/* Placement of one layout glyph in the display list. */
+typedef struct QwPdfRenderLayoutGlyph {
+    QwPdfRenderMatrix matrix; /* em-normalized glyph space -> rotated user space */
+    uint32_t glyph_id;        /* layout glyph index (== paint_index) */
+    uint32_t cluster_id;      /* owning layout cluster */
+    uint32_t source_offset;   /* first source byte offset in its scope content */
+    uint32_t source_span;     /* first source raw span */
+    uint32_t advance_1000;    /* layout advance along the writing axis, 1/1000 em */
+    uint32_t flags;           /* QW_PDF_LAYOUT_GLYPH_FLAG_* */
+    uint8_t visibility;       /* QwPdfLayoutVisibility */
+    uint8_t mapping_source;   /* QwPdfLayoutMappingSource */
+    uint8_t writing_mode;     /* QwPdfLayoutWritingMode */
+    uint8_t direction;        /* QwPdfLayoutDirection */
+} QwPdfRenderLayoutGlyph;
+
 typedef struct QwPdfRenderTextEntry {
     uint32_t offset;        /* byte offset into QwPdfDisplayList.strings */
     uint32_t length;        /* UTF-8 byte length, no terminator required */
@@ -111,6 +141,10 @@ typedef struct QwPdfRenderTextEntry {
     uint32_t font_index;    /* QwPdfDisplayList.fonts, UINT32_MAX = absent */
     uint32_t glyph_offset;  /* QwPdfDisplayList.glyphs */
     uint32_t glyph_count;
+    uint32_t layout_glyph_offset; /* QwPdfDisplayList.layout_glyphs */
+    uint32_t layout_glyph_count;  /* 0 for legacy text entries */
+    uint32_t flags;               /* QW_PDF_RENDER_TEXT_FLAG_* */
+    uint32_t reserved;
 } QwPdfRenderTextEntry;
 
 /* One image payload referenced by an IMAGE op. */
@@ -343,6 +377,9 @@ typedef struct QwPdfDisplayList {
     size_t mesh_vertex_count;
     QwPdfRenderMeshTriangle *mesh_triangles; /* malloc-owned */
     size_t mesh_triangle_count;
+    QwPdfRenderLayoutGlyph *layout_glyphs; /* malloc-owned layout glyph placements */
+    size_t layout_glyph_count;
+    QwPdfViewLayout *layout; /* owned unified unified layout; NULL when unused */
 } QwPdfDisplayList;
 
 /*

@@ -3,7 +3,7 @@
  * raster layers.
  *
  * The deterministic fixtures live under tests/data/pdf/font/ and are generated
- * by the card-H sample generator (see evidence/H/samples):
+ * by the embedded sample generator:
  *
  *   watermark-nonembedded.pdf         Helvetica (no /Widths, no descriptor),
  *                                     rotated 90 degrees in the left margin,
@@ -18,15 +18,17 @@
  *   mixed-nonembedded.pdf             black image + horizontal Helvetica text.
  *   blank.pdf                         an empty content stream.
  *
- * The non-embedded fonts have no glyph program, so the view layer cannot map
- * glyph ids and render keeps the TEXT op with font_index = UINT32_MAX and
- * glyph_count = 0.  The rasterizer must not paint those glyphs, but it must
- * report the dropped text through ops_skipped (a zero count must not claim a
- * complete page).  The embedded CFF fixture is the transform control: its ink
- * must appear as a tall, narrow band inside the left-margin clip, must stay
- * out of the later white rectangle and outside the clip, and must leave the
- * vector body untouched.  Embedded text from text-truetype.pdf and the truly
- * blank page are checked as controls as well.
+ * non-embedded standard-14 text now resolves through the unified
+ * unified layout and the 内置 deterministic Noto replacement. The TEXT op carries
+ * QW_PDF_RENDER_TEXT_FLAG_LAYOUT and its glyphs live in the display list's
+ * layout_glyphs table; the legacy font/glyph tables stay empty. The raster
+ * draws the fallback glyphs (substituted, not missing) and reports the
+ * counts through QwPdfRasterDiagnostics; ops_skipped stays zero. The
+ * embedded CFF fixture is the transform control: its ink must appear as a
+ * tall, narrow band inside the left-margin clip, must stay out of the later
+ * white rectangle and outside the clip, and must leave the vector body
+ * untouched. Embedded text from text-truetype.pdf and the truly blank page
+ * are checked as controls as well.
  */
 
 #include <math.h>
@@ -36,7 +38,9 @@
 #include <string.h>
 
 #include "quirewise/pdf_raster/pdf_raster.h"
+#include "quirewise/pdf/pdf_layout.h"
 #include "quirewise/pdf_render/pdf_render.h"
+#include "quirewise/pdf_view/pdf_view_layout.h"
 #include "quirewise/pdf_view/pdf_view.h"
 
 static int failures;
@@ -275,8 +279,10 @@ static void test_nonembedded_watermark(const char *fixture, int with_widths) {
     CHECK(qw_pdf_render_page(doc, 0u, &list) == QW_STATUS_OK,
           "non-embedded watermark renders a display list");
     CHECK(list.text_count == 1u, "one TEXT entry is still emitted");
-    CHECK(list.font_count == 0u, "no font program enters the display list");
-    CHECK(list.glyph_count == 0u, "no glyph ids are resolved");
+    CHECK(list.font_count == 0u, "layout text does not fill the legacy font table");
+    CHECK(list.glyph_count == 0u, "layout text does not fill the legacy glyph table");
+    CHECK(list.layout != NULL && list.layout_glyph_count == 19u,
+          "unified layout resolves the 19 non-space watermark glyphs");
     for (i = 0u; i < list.op_count; ++i) {
         const QwPdfRenderOp *op = &list.ops[i];
         if (op->kind != QW_PDF_RENDER_OP_TEXT) continue;
@@ -293,24 +299,58 @@ static void test_nonembedded_watermark(const char *fixture, int with_widths) {
                 &list.texts[op->data.text.text_index];
             CHECK(entry->font_index == UINT32_MAX,
                   "TEXT entry has no font index");
-            CHECK(entry->glyph_count == 0u, "TEXT entry has no glyphs");
+            CHECK((entry->flags & QW_PDF_RENDER_TEXT_FLAG_LAYOUT) != 0u &&
+                      entry->layout_glyph_count == 19u,
+                  "TEXT entry carries the unified layout glyph slice");
         }
     }
     CHECK(seen_op, "watermark TEXT op is present in the display list");
     qw_pdf_display_list_free(&list);
 
     memset(&image, 0, sizeof(image));
-    CHECK(qw_pdf_raster_page(doc, 0u, NULL, &image) == QW_STATUS_OK,
-          "non-embedded watermark rasterizes");
+    {
+        QwPdfRasterDiagnostics diagnostics;
+        memset(&diagnostics, 0, sizeof(diagnostics));
+        CHECK(qw_pdf_raster_page_for_purpose(
+                  doc, 0u, QW_PDF_PURPOSE_VIEW, NULL, &image,
+                  &diagnostics) == QW_STATUS_OK,
+              "non-embedded watermark rasterizes");
+        CHECK((diagnostics.flags & QW_PDF_RASTER_DIAG_FLAG_TEXT_LAYOUT) != 0u,
+              "watermark raster reports the unified text layout");
+        CHECK(diagnostics.text_glyphs_total == 19u &&
+                  diagnostics.text_glyphs_drawn == 19u,
+              "fallback watermark draws all 19 non-space glyphs");
+        CHECK(diagnostics.text_glyphs_substituted == 19u,
+              "standard-14 glyphs are reported as substituted");
+        CHECK(diagnostics.text_glyphs_missing == 0u &&
+                  diagnostics.text_missing_unmapped == 0u &&
+                  diagnostics.text_missing_no_glyph == 0u,
+              "fallback text is a substitution, not a missing glyph");
+        CHECK(diagnostics.text_clusters_blank == 1u,
+              "the space is a real blank, not a missing glyph");
+        CHECK(diagnostics.text_ops_with_missing == 0u,
+              "the watermark op has no missing glyph");
+    }
     if (image.pixels != NULL) {
         CHECK(image.width == 200 && image.height == 300,
               "non-embedded watermark raster extent");
-        CHECK(image.ops_skipped == 1u,
-              "dropped TEXT op is counted in ops_skipped");
+        CHECK(image.ops_skipped == 0u,
+              "fallback text is not counted as a skipped operation");
         CHECK(image.truncated == 0, "non-embedded watermark is not truncated");
-        CHECK(count_nonwhite_pdf(&image, 0, 0, 200, 300) == 12000,
-              "only the vector body is painted");
-        check_watermark_regions(&image, 0);
+        CHECK(count_nonwhite_pdf(&image, 0, 0, 200, 300) > 12000,
+              "fallback watermark adds ink beside the vector body");
+        CHECK(count_nonwhite_pdf(&image, 0, 60, 40, 240) >= 500,
+              "fallback watermark paints inside the left-margin clip");
+        CHECK(count_nonwhite_pdf(&image, 0, 151, 40, 169) == 0,
+              "later white rectangle covers the fallback watermark");
+        CHECK(count_nonwhite_pdf(&image, 0, 0, 40, 60) == 0,
+              "fallback watermark is clipped at the lower clip bound");
+        CHECK(count_nonwhite_pdf(&image, 40, 60, 120, 240) == 0,
+              "fallback watermark stays inside the left-margin clip");
+        CHECK(count_nonwhite_pdf(&image, 130, 80, 170, 220) == 5600,
+              "grey vector body is unaffected by fallback text");
+        CHECK(count_nonwhite_pdf(&image, 130, 265, 170, 278) == 520,
+              "blue vector body is unaffected by fallback text");
         {
             const uint8_t *blue = pixel_at(&image, 150, image.height - 270);
             CHECK(blue[0] == 51u && blue[1] == 102u && blue[2] == 204u,
@@ -386,15 +426,24 @@ static void test_embedded_watermark(void) {
     CHECK(qw_pdf_render_page(doc, 0u, &list) == QW_STATUS_OK,
           "embedded watermark renders a display list");
     CHECK(list.text_count == 1u, "embedded text emits one TEXT entry");
-    CHECK(list.font_count == 1u, "embedded font is copied into the display list");
-    CHECK(list.glyph_count == 2u, "embedded glyph table has two entries");
-    if (list.font_count == 1u) {
-        CHECK(list.fonts[0].size == 4639u && list.fonts[0].is_cff == 1,
-              "display-list font keeps CFF bytes");
-    }
-    if (list.glyph_count == 2u) {
-        CHECK(list.glyphs[0].gid == 1u && list.glyphs[1].gid == 2u,
-              "display-list glyph ids match the view mapping");
+    CHECK(list.font_count == 0u, "layout text does not fill the legacy font table");
+    CHECK(list.glyph_count == 0u, "layout text does not fill the legacy glyph table");
+    CHECK(list.layout != NULL && list.layout_glyph_count == 2u,
+          "embedded text resolves two layout glyphs");
+    if (list.layout != NULL && list.layout_glyphs != NULL &&
+        list.layout_glyph_count == 2u) {
+        const QwPdfLayoutSnapshot *snap =
+            qw_pdf_view_layout_snapshot(list.layout);
+        const QwPdfLayoutGlyph *g0 =
+            snap != NULL ? qw_pdf_layout_glyph(
+                               snap, list.layout_glyphs[0].glyph_id)
+                         : NULL;
+        const QwPdfLayoutGlyph *g1 =
+            snap != NULL ? qw_pdf_layout_glyph(
+                               snap, list.layout_glyphs[1].glyph_id)
+                         : NULL;
+        CHECK(g0 != NULL && g1 != NULL && g0->gid == 1u && g1->gid == 2u,
+              "layout glyph ids match the embedded CFF mapping");
     }
     for (i = 0u; i < list.op_count; ++i) {
         const QwPdfRenderOp *op = &list.ops[i];
@@ -410,8 +459,9 @@ static void test_embedded_watermark(void) {
         if (op->data.text.text_index < list.text_count) {
             const QwPdfRenderTextEntry *entry =
                 &list.texts[op->data.text.text_index];
-            CHECK(entry->font_index == 0u && entry->glyph_count == 2u,
-                  "embedded TEXT entry references its font and glyphs");
+            CHECK((entry->flags & QW_PDF_RENDER_TEXT_FLAG_LAYOUT) != 0u &&
+                      entry->layout_glyph_count == 2u,
+                  "embedded TEXT entry carries its layout glyph slice");
         }
     }
     CHECK(seen_op, "embedded watermark TEXT op is present");
@@ -460,21 +510,24 @@ static void test_nonembedded_body_and_image(void) {
           "non-embedded body renders a display list");
     CHECK(list.text_count == 1u && list.font_count == 0u &&
               list.glyph_count == 0u,
-          "non-embedded body has a TEXT op but no glyph program");
+          "body text keeps its TEXT op without filling legacy tables");
+    CHECK(list.layout != NULL && list.layout_glyph_count == 8u,
+          "body text resolves eight layout glyphs (one real blank)");
     qw_pdf_display_list_free(&list);
 
     memset(&image, 0, sizeof(image));
     CHECK(qw_pdf_raster_page(doc, 0u, NULL, &image) == QW_STATUS_OK,
           "non-embedded body rasterizes");
     if (image.pixels != NULL) {
-        CHECK(image.ops_skipped == 1u,
-              "non-embedded body text is reported as skipped");
-        CHECK(count_nonwhite_pdf(&image, 10, 130, 160, 160) == 0,
-              "non-embedded body text leaves its band white");
+        CHECK(image.ops_skipped == 0u,
+              "fallback body text is not reported as skipped");
+        CHECK(count_nonwhite_pdf(&image, 10, 130, 160, 160) > 300,
+              "fallback body text paints its band");
         CHECK(count_nonwhite_pdf(&image, 10, 40, 190, 50) == 1800,
-              "non-embedded body still paints its grey vector block");
-        CHECK(count_nonwhite_pdf(&image, 0, 0, 200, 300) == 1800,
-              "non-embedded body has no unexpected ink");
+              "fallback body still paints its grey vector block");
+        CHECK(count_nonwhite_pdf(&image, 0, 0, 200, 300) >= 2500 &&
+                  count_nonwhite_pdf(&image, 0, 0, 200, 300) <= 2700,
+              "fallback body has only the body text and vector block ink");
         qw_pdf_raster_image_free(&image);
     }
     qw_pdf_view_close(doc);
@@ -487,20 +540,23 @@ static void test_nonembedded_body_and_image(void) {
           "mixed page renders a display list");
     CHECK(list.text_count == 1u && list.image_count == 1u &&
               list.font_count == 0u && list.glyph_count == 0u,
-          "mixed page keeps its image and unresolvable text");
+          "mixed page keeps its image and layout text");
+    CHECK(list.layout != NULL && list.layout_glyph_count == 8u,
+          "mixed page resolves eight layout text glyphs");
     qw_pdf_display_list_free(&list);
 
     memset(&image, 0, sizeof(image));
     CHECK(qw_pdf_raster_page(doc, 0u, NULL, &image) == QW_STATUS_OK,
           "mixed page rasterizes");
     if (image.pixels != NULL) {
-        CHECK(image.ops_skipped == 1u, "mixed page reports skipped text");
+        CHECK(image.ops_skipped == 0u, "mixed fallback text is not skipped");
         CHECK(count_nonwhite_pdf(&image, 10, 220, 74, 284) == 4096,
-              "image is painted while text is missing");
-        CHECK(count_nonwhite_pdf(&image, 10, 150, 160, 180) == 0,
-              "missing mixed text leaves its band white");
-        CHECK(count_nonwhite_pdf(&image, 0, 0, 200, 300) == 4096,
-              "image is the only ink on the mixed page");
+              "image is painted beside the fallback text");
+        CHECK(count_nonwhite_pdf(&image, 10, 150, 160, 180) > 300,
+              "fallback mixed text paints its band");
+        CHECK(count_nonwhite_pdf(&image, 0, 0, 200, 300) >= 4800 &&
+                  count_nonwhite_pdf(&image, 0, 0, 200, 300) <= 5000,
+              "mixed page has image and text ink only");
         qw_pdf_raster_image_free(&image);
     }
     qw_pdf_view_close(doc);

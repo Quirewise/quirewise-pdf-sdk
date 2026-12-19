@@ -53,3 +53,29 @@ QwStatus qw_raster_plan_extent(double width, double height, double scale,
     *out_height = device_height;
     return QW_STATUS_OK;
 }
+
+QwStatus qw_raster_plan_device_extent(int width, int height,
+                                      size_t max_pixels, int allow_truncated,
+                                      int *out_width, int *out_height,
+                                      int *out_truncated) {
+    int device_width = width;
+    int device_height = height;
+    size_t pixels;
+
+    if (out_width == NULL || out_height == NULL || out_truncated == NULL)
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    if (device_width <= 0 || device_height <= 0)
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    pixels = (size_t)device_width * (size_t)device_height;
+    if (pixels > max_pixels) {
+        if (!allow_truncated || (size_t)device_width > max_pixels)
+            return QW_STATUS_ERR_RESOURCE_LIMIT;
+        device_height = (int)(max_pixels / (size_t)device_width);
+        if (device_height < 1)
+            return QW_STATUS_ERR_RESOURCE_LIMIT;
+        *out_truncated = 1;
+    }
+    *out_width = device_width;
+    *out_height = device_height;
+    return QW_STATUS_OK;
+}

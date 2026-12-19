@@ -90,8 +90,10 @@ void qw_pdf_emit_annotations(QwPdfInterpreter *interpreter,
                 pushed = 1;
             }
             qw_pdf_emit_bbox_clip(interpreter, &annotation->appearance_bbox);
+            qw_pdf_layout_push_unknown(interpreter);
             qw_pdf_interpret_stream(interpreter, annotation->appearance,
                                     annotation->appearance_size);
+            qw_pdf_layout_pop_scope(interpreter);
             if (pushed) {
                 --interpreter->scope_depth;
                 qw_pdf_view_scope_free(child);
@@ -188,8 +190,10 @@ void qw_pdf_emit_annotations_for_purpose(QwPdfInterpreter *interpreter,
                 pushed = 1;
             }
             qw_pdf_emit_bbox_clip(interpreter, &annotation->appearance_bbox);
+            qw_pdf_layout_push_unknown(interpreter);
             qw_pdf_interpret_stream(interpreter, annotation->appearance,
                                     annotation->appearance_size);
+            qw_pdf_layout_pop_scope(interpreter);
             ++interpreter->annotations_painted;
             if (pushed) {
                 --interpreter->scope_depth;

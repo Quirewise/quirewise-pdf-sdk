@@ -37,6 +37,33 @@ SOURCE_VARS = {
 }
 
 
+def _head_sha(path):
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", path, "rev-parse", "HEAD"], stderr=subprocess.DEVNULL
+        )
+        return out.decode().strip()
+    except (subprocess.CalledProcessError, OSError):
+        return None
+
+
+def source_mismatches(lock, src_root=SRC):
+    """Return checked-out repos whose HEAD is not the lock's exact commit."""
+    mismatches = []
+    for repo in lock["repos"]:
+        path = os.path.join(src_root, repo["name"])
+        if not os.path.isdir(path):
+            continue
+        actual = _head_sha(path)
+        if actual != repo["commit"]:
+            mismatches.append({
+                "name": repo["name"],
+                "expected": repo["commit"],
+                "actual": actual,
+            })
+    return mismatches
+
+
 def run(args):
     print("+ " + " ".join(args))
     subprocess.check_call(args)
@@ -49,14 +76,26 @@ def main():
     parser.add_argument("--generator", default="Ninja")
     parser.add_argument("--build-type", default="Release")
     parser.add_argument("--no-clean", action="store_true")
+    parser.add_argument("--lock", default=os.path.join(ROOT, "native", "sources.lock.json"))
+    parser.add_argument("--src-dir", default=SRC)
+    parser.add_argument("--compiler", default="", help="CMake C compiler; defaults to clang-cl on Windows")
+    parser.add_argument("--dist-dir", default=DIST)
     opts = parser.parse_args()
 
-    with open(os.path.join(ROOT, "native", "sources.lock.json"), encoding="utf-8") as fh:
+    with open(opts.lock, encoding="utf-8") as fh:
         lock = json.load(fh)
-    missing = [r["name"] for r in lock["repos"] if not os.path.isdir(os.path.join(SRC, r["name"]))]
+    missing = [r["name"] for r in lock["repos"] if not os.path.isdir(os.path.join(opts.src_dir, r["name"]))]
     if missing:
         print("missing sources: " + ", ".join(missing))
         print("run: python native/tools/clone_quirewise.py")
+        return 2
+    mismatches = source_mismatches(lock, opts.src_dir)
+    if mismatches:
+        print("source commit mismatch:")
+        for item in mismatches:
+            print("  %s: expected %s, found %s" %
+                  (item["name"], item["expected"], item["actual"] or "no git HEAD"))
+        print("run: python native/tools/clone_quirewise.py to repin exact commits")
         return 2
 
     if os.path.isdir(opts.build_dir) and not opts.no_clean:
@@ -69,15 +108,17 @@ def main():
         "-B", opts.build_dir,
         "-G", opts.generator,
         "-DCMAKE_BUILD_TYPE=" + opts.build_type,
-        "-DQUIREWISE_SRC_DIR=" + SRC,
+        "-DQUIREWISE_SRC_DIR=" + opts.src_dir,
         "-DBUILD_TESTING=OFF",
     ]
     # Windows CI keeps clang-cl for the shared wrapper's MSVC ABI. Static
     # consumers can now link with MSVC cl directly; see the README.
-    if is_windows:
+    if opts.compiler:
+        configure.append("-DCMAKE_C_COMPILER=" + opts.compiler)
+    elif is_windows:
         configure.append("-DCMAKE_C_COMPILER=clang-cl")
     for var, repo in SOURCE_VARS.items():
-        configure.append("-D%s=%s" % (var, os.path.join(SRC, repo)))
+        configure.append("-D%s=%s" % (var, os.path.join(opts.src_dir, repo)))
     run(configure)
     run(["cmake", "--build", opts.build_dir, "--target", opts.target, "--parallel"])
 
@@ -93,9 +134,9 @@ def main():
         print("no native library found under " + opts.build_dir)
         return 3
 
-    os.makedirs(DIST, exist_ok=True)
+    os.makedirs(opts.dist_dir, exist_ok=True)
     out_name = "quirewise.dll" if is_windows else "libquirewise.so"
-    target_path = os.path.join(DIST, out_name)
+    target_path = os.path.join(opts.dist_dir, out_name)
     shutil.copyfile(found[0], target_path)
     print("artifact: " + target_path + " (" + str(os.path.getsize(target_path)) + " bytes)")
     return 0

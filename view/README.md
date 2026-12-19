@@ -27,6 +27,12 @@
   损坏/超长（原始数据上限 64 KiB）与加密锁定分开表示；损坏的可选字段不影响
   页码和页面查询。字符串借用句柄 arena，在关闭或下一次成功解锁前有效，不能
   由调用方释放；重复查询不增长 arena；
+- 页面布局（`quirewise/pdf_view/pdf_view_layout.h`）：
+  `qw_pdf_view_page_layout(doc, page, &layout, &error)` 在 view 内完成
+  字形布局与 复杂文本细化并返回只读快照；`qw_pdf_view_layout_snapshot`
+  借出快照供 render 读取字形矩阵、簇、Unicode 与 ActualText，
+  `qw_pdf_view_layout_glyph` 按 id 取字形；`qw_pdf_view_layout_free` 释放布局
+  并清理 PDF 字体缓存。view ABI 33 不变，新增符号均为加性。
 - 所有可失败入口返回 `QwStatus`，错误经 `QwError` 暴露；二进制数据只走
   指针 + 长度。
 
@@ -104,9 +110,10 @@ Form 与注释外观作用域内的图像。
   应等待调用返回后再 `close()`。取消优先级高于锁定与预算检查；若取消请求与
   渲染完成竞速，以调用返回状态为准（可能仍返回 `OK`/`COMPLETED`）。
 - 取消是错误而非部分结果：`-12` 映射为 `canceled`，不返回部分位图；预取消
-  优先于锁定与预算检查。旧动态库缺少 `qwv_operation_*`/可取消入口时，调用方
-  必须探测能力并报告不支持，不得退化为不可取消的渲染。Dart 层映射与旧库
-  回退见 `bindings/dart/README.md`、`bindings/dart/RASTER_DIAGNOSTICS.md`。
+  优先于锁定与预算检查。共享库 ABI 3 统一以 `qwv_operation_*` 与
+  `QwvRasterRequest.operation_id` 表达取消；ABI 2 旧库不受支持，调用方须先用
+  `qwv_abi_version()` 确认 ABI 3 并在版本门处明确拒绝，不得探测旧符号或退化
+  为不可取消的渲染。Dart 层用法见 `bindings/dart/README.md`。
 
 ## 页面内容标志（U09）
 
@@ -133,8 +140,9 @@ Form 与注释外观作用域内的图像。
 该调用只读、不分配调用方内存、不提取全文也不整页光栅化，不会让几何快速路径
 （`qw_pdf_view_page_info`）变慢。锁定文档返回 `QW_STATUS_ERR_SECURITY`，空句柄/
 空输出/越界页返回 `QW_STATUS_ERR_INVALID_ARGUMENT`；输出结构先清零并写入
-`struct_size`。旧动态库缺少该符号时，调用方保持内容未知，不得转成 false/true。
-Dart 的 `PageInfo` 三态字段、`detectContent` 与未知原因位见
+`struct_size`。共享库 ABI 3 的 `qwv_page_content_flags()` 报告同一组三态事实；ABI 2 旧库不受
+支持，调用方须先过 `qwv_abi_version()` 版本门。Dart 的 `PageContentFlags`
+三态字段、`PageContentUnknown` 原因位与 `pageContentFlags()` 见
 `bindings/dart/README.md`。
 
 ## 页面几何、逻辑页码与查看器偏好

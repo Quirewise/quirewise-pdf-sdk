@@ -131,6 +131,19 @@ typedef struct QwPdfInterpreter {
     int legacy_purpose;
     QwPdfRenderDiagnostics *diagnostics;
     size_t annotations_painted;
+    /* Unified page layout . layout/layout_snapshot are borrowed
+     * from the QwPdfViewLayout created for this page; the glyph records
+     * appended below are moved into the display list. */
+    QwPdfViewLayout *layout;
+    const QwPdfLayoutSnapshot *layout_snapshot;
+    QwPdfLayoutInfo layout_info;
+    uint32_t layout_scopes[16];
+    size_t layout_scope_depth;
+    QwPdfRenderMatrix page_ctm;
+    QwPdfRenderLayoutGlyph *layout_glyphs;
+    size_t layout_glyph_count;
+    size_t layout_glyph_capacity;
+    uint8_t *layout_scope_used;
 } QwPdfInterpreter;
 
 QwPdfRenderMatrix qw_pdf_multiply(QwPdfRenderMatrix left,
@@ -154,6 +167,10 @@ QW_PDF_RENDER_LOCAL void qw_pdf_show_token(QwPdfInterpreter *interpreter,
                                            QwPdfToken *token);
 QW_PDF_RENDER_LOCAL void qw_pdf_show_array(QwPdfInterpreter *interpreter,
                                            QwPdfLexer array);
+
+/* unified layout scope stack helpers shared by nested stream interpreters. */
+QW_PDF_RENDER_LOCAL void qw_pdf_layout_push_unknown(QwPdfInterpreter *interpreter);
+QW_PDF_RENDER_LOCAL void qw_pdf_layout_pop_scope(QwPdfInterpreter *interpreter);
 
 /* Shading, mesh and pattern painters invoked by the stream interpreter. */
 QW_PDF_RENDER_LOCAL int qw_pdf_emit_ramp(QwPdfInterpreter *interpreter,

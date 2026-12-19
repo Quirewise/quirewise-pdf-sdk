@@ -215,7 +215,7 @@ void qw_raster_blend(RasterCtx *ctx, int x, int y, const double rgb[3],
     }
     offset = (size_t)y * (size_t)ctx->width + (size_t)x;
     if (ctx->mask != NULL && ctx->mask->bytes != NULL) {
-        coverage = coverage * (int)ctx->mask->bytes[offset] / 255;
+        coverage = (coverage * (int)ctx->mask->bytes[offset] + 127) / 255;
         if (coverage <= 0) {
             return;
         }
@@ -225,9 +225,7 @@ void qw_raster_blend(RasterCtx *ctx, int x, int y, const double rgb[3],
         if (clip == 0) {
             return;
         }
-        if (coverage > clip) {
-            coverage = clip;
-        }
+        coverage = (coverage * clip + 127) / 255;
     }
     alpha = coverage;
     pixel = ctx->pixels + offset * 4u;

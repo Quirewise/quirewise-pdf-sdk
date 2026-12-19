@@ -20,8 +20,10 @@
 #include <string.h>
 
 #include "quirewise/pdf_raster/pdf_raster.h"
+#include "quirewise/pdf/pdf_layout.h"
 #include "quirewise/pdf_render/pdf_render.h"
 #include "quirewise/pdf/internal/pdf_internal.h"
+#include "quirewise/pdf_view/pdf_view_layout.h"
 
 static int failures;
 
@@ -103,13 +105,22 @@ int main(void) {
         status = qw_pdf_render_page(doc, page, &list);
         CHECK(status == QW_STATUS_OK, "type1 page builds a display list");
         if (status == QW_STATUS_OK) {
-            CHECK(list.glyph_count == 1u, "type1 page maps one glyph");
-            if (list.glyph_count == 1u) {
+            const QwPdfLayoutSnapshot *snap =
+                qw_pdf_view_layout_snapshot(list.layout);
+            const QwPdfLayoutGlyph *glyph =
+                snap != NULL && list.layout_glyphs != NULL &&
+                        list.layout_glyph_count == 1u
+                    ? qw_pdf_layout_glyph(snap,
+                                          list.layout_glyphs[0].glyph_id)
+                    : NULL;
+            CHECK(list.layout_glyph_count == 1u && glyph != NULL,
+                  "type1 page maps one layout glyph");
+            if (glyph != NULL) {
 #if defined(QW_PDF_TYPE1_GLYPHS)
-                CHECK(list.glyphs[0].gid == (uint32_t)pages[page].gid,
+                CHECK(glyph->gid == (uint32_t)pages[page].gid,
                       "type1 glyph id comes from the glyph-name mapping");
 #else
-                CHECK(list.glyphs[0].gid == 0u,
+                CHECK(glyph->gid == 0u,
                       "type1 mapping falls back to gid 0 without the gate");
 #endif
             }

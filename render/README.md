@@ -37,8 +37,30 @@ target_link_libraries(app PRIVATE Quirewise::PdfRender)
 
 ## 状态
 
-已完成（0.60.0）：显示列表 v20 / render ABI 22，覆盖路径、文本、图像、渐变、
-网格、图案、注释外观与透明组；R2（RGBA 输出）由 `raster/` 子目录交付。
+已完成（文本布局集成后）：显示列表 v22 / render ABI 23，覆盖路径、文本、图像、
+渐变、网格、图案、注释外观与透明组；R2（RGBA 输出）由 `raster/` 子目录交付。
+
+## 统一文本布局
+
+页面有文本时，`qw_pdf_render_page[_for_purpose]()` 先通过 view 的
+`qw_pdf_view_page_layout()` 取得布局快照（字形布局与复杂文本细化），
+显示列表带 `layout` 与 `layout_glyphs`。每个 TEXT op 以
+`QW_PDF_RENDER_TEXT_FLAG_LAYOUT` 标记，`layout_glyph_offset/count` 指向
+布局字形切片；`font_index == UINT32_MAX`，旧字体/字形表不再被布局文本
+填充（旧字段保留给 Type 3 与注释外观的文本路径）。
+
+`QwPdfRenderLayoutGlyph` 记录字形矩阵（已按 `page_ctm ∘ glyph_matrix` 复合
+页面 `/Rotate`、`/UserUnit` 与 Form CTM）、簇、源字节区间、可见性、映射
+来源、书写方向与 `advance_1000`（沿书写轴的布局位移 / em，用于光栅器 hint
+判定）。Form/XObject 按名称匹配布局 Form scope 压栈；注释外观与图案等布局
+未建模的流压入 `NO_SCOPE` 并继续走旧文本路径。`QwPdfRenderDiagnostics`
+的布局创建失败会记录 `layout_error` 并回退到旧文本路径。显示列表
+`version` 为 22。
+
+竖排（或其它不在复杂文本细化子集内的）页面由页面布局桥返回基础布局
+快照（加稳定回退警告），显示列表保留其 `writing_mode = vertical`、
+`direction = TTB` 与原始 `selection_quad`/矩阵；`advance_1000` 按书写轴
+（竖排为矩阵 `c`/`d` 方向）计算，光栅器据此绘制竖排字形。
 
 ## 屏幕与打印用途
 

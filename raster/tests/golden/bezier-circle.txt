@@ -1,1 +1,1 @@
-raster w=32 h=16 nonbg=112 bbox=10,2,21,13 avg=0,0,0 skipped=0
+raster w=32 h=16 nonbg=132 bbox=10,2,21,13 avg=37,37,37 skipped=0

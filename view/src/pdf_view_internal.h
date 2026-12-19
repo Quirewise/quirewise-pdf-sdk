@@ -54,6 +54,12 @@ struct QwPdfViewDoc {
     atomic_int refcount;
     atomic_size_t allocated; /* bytes outstanding in caller-owned snapshots */
     QwPdfViewMetadata metadata; /* decoded once for the current snapshot */
+    /* Document-level font policy (owned copies of the configured directories). */
+    uint32_t font_flags;
+    char **font_user_dirs;
+    size_t font_user_dir_count;
+    char **font_system_dirs;
+    size_t font_system_dir_count;
 };
 
 /* A resource chain entry; page, form and annotation scopes share this layout. */
@@ -72,6 +78,7 @@ QW_PDF_VIEW_LOCAL void qw_pdf_view_budget_charge(QwPdfViewDoc *doc,
 QW_PDF_VIEW_LOCAL void qw_pdf_view_budget_release(QwPdfViewDoc *doc,
                                                   size_t bytes);
 QW_PDF_VIEW_LOCAL char *qw_pdf_view_strdup(const char *text);
+QW_PDF_VIEW_LOCAL void qw_pdf_view_font_config_clear(QwPdfViewDoc *doc);
 
 /* Resource scope helpers shared by the content, image and drawing units. */
 QW_PDF_VIEW_LOCAL QwStatus qw_pdf_view_scope_alloc(

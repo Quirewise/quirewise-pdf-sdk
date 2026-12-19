@@ -1,0 +1,10 @@
+LIBRARY quirewise_pdf_raster
+EXPORTS
+    qw_pdf_raster_abi_version
+    qw_pdf_raster_diagnostic_coverage
+    qw_pdf_raster_image_free
+    qw_pdf_raster_options_init
+    qw_pdf_raster_page
+    qw_pdf_raster_page_for_purpose
+    qw_pdf_raster_page_op
+    qw_pdf_raster_thumbnail

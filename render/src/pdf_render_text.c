@@ -157,8 +157,400 @@ static int qw_pdf_render_append_glyphs(QwPdfInterpreter *interpreter,
     return 1;
 }
 
+/* ---- Unified unified layout text path  ---------------------------------- */
+
+static size_t qw_pdf_utf8_put(char *out, uint32_t scalar) {
+    if (scalar < 0x80u) {
+        out[0] = (char)scalar;
+        return 1u;
+    }
+    if (scalar < 0x800u) {
+        out[0] = (char)(0xC0u | (scalar >> 6));
+        out[1] = (char)(0x80u | (scalar & 0x3Fu));
+        return 2u;
+    }
+    if (scalar < 0x10000u) {
+        out[0] = (char)(0xE0u | (scalar >> 12));
+        out[1] = (char)(0x80u | ((scalar >> 6) & 0x3Fu));
+        out[2] = (char)(0x80u | (scalar & 0x3Fu));
+        return 3u;
+    }
+    out[0] = (char)(0xF0u | (scalar >> 18));
+    out[1] = (char)(0x80u | ((scalar >> 12) & 0x3Fu));
+    out[2] = (char)(0x80u | ((scalar >> 6) & 0x3Fu));
+    out[3] = (char)(0x80u | (scalar & 0x3Fu));
+    return 4u;
+}
+
+static int qw_pdf_layout_reserve(QwPdfInterpreter *interpreter, size_t count,
+                                 uint32_t *out_offset) {
+    size_t needed;
+    if (count == 0u) {
+        *out_offset = (uint32_t)interpreter->layout_glyph_count;
+        return 1;
+    }
+    if (interpreter->layout_glyph_count > (size_t)UINT32_MAX - count) {
+        interpreter->stop = 1;
+        return 0;
+    }
+    needed = interpreter->layout_glyph_count + count;
+    if (needed > interpreter->layout_glyph_capacity) {
+        size_t next = interpreter->layout_glyph_capacity == 0u
+                          ? 16u
+                          : interpreter->layout_glyph_capacity;
+        QwPdfRenderLayoutGlyph *grown;
+        while (next < needed)
+            next *= 2u;
+        grown = (QwPdfRenderLayoutGlyph *)realloc(
+            interpreter->layout_glyphs,
+            next * sizeof(QwPdfRenderLayoutGlyph));
+        if (grown == NULL) {
+            interpreter->stop = 1;
+            return 0;
+        }
+        interpreter->layout_glyphs = grown;
+        interpreter->layout_glyph_capacity = next;
+    }
+    *out_offset = (uint32_t)interpreter->layout_glyph_count;
+    return 1;
+}
+
+/* Page displacement -> text-matrix advance. `advance` is the page-space
+ * advance of the shown glyphs (layout glyph/cluster advances); axis is the
+ * text-space x (horizontal) or y (vertical) axis mapped through Tm and the
+ * current CTM. Widths are never recomputed from the UTF-8 projection. */
+static void qw_pdf_layout_advance_text(QwPdfInterpreter *interpreter,
+                                       double advance_x, double advance_y,
+                                       int vertical) {
+    const QwPdfRenderMatrix *tm = &interpreter->tm;
+    const QwPdfRenderMatrix *ctm = &interpreter->state.ctm;
+    double ux = vertical ? tm->c : tm->a;
+    double uy = vertical ? tm->d : tm->b;
+    double px = ctm->a * ux + ctm->c * uy;
+    double py = ctm->b * ux + ctm->d * uy;
+    double len2 = px * px + py * py;
+    double distance;
+    if (!(len2 > 0.0))
+        return;
+    distance = (advance_x * px + advance_y * py) / len2;
+    if (vertical) {
+        interpreter->tm.e += distance * tm->c;
+        interpreter->tm.f += distance * tm->d;
+    } else {
+        double scale = interpreter->state.horizontal_scale;
+        qw_pdf_advance_text(interpreter,
+                            distance / (scale != 0.0 ? scale : 1.0));
+    }
+}
+
+/*
+ * Emits one show-token from the unified unified layout. Returns 1 when the token
+ * was handled (including blank tokens with no glyphs) and 0 to keep the
+ * legacy path (annotation appearances, pattern tiles, Type 3 or a scope
+ * mismatch).
+ */
+static int qw_pdf_layout_show_text(QwPdfInterpreter *interpreter,
+                                   const uint8_t *bytes, size_t length,
+                                   uint64_t source_offset,
+                                   uint64_t source_end) {
+    const QwPdfLayoutSnapshot *layout = interpreter->layout_snapshot;
+    uint32_t scope;
+    size_t scope_size = 0u;
+    const uint8_t *scope_content;
+    uint32_t stack_ids[64];
+    uint32_t *glyph_ids = stack_ids;
+    size_t glyph_count = 0u;
+    uint32_t *clusters = NULL;
+    size_t cluster_count = 0u;
+    size_t cluster_capacity = 0u;
+    size_t i;
+    char *utf8 = NULL;
+    size_t utf8_length = 0u;
+    size_t utf8_capacity = 0u;
+    uint32_t text_offset = 0u;
+    uint32_t text_length = 0u;
+    uint32_t font_offset = 0u;
+    uint32_t font_length = 0u;
+    uint32_t raw_offset = 0u;
+    uint32_t raw_length = 0u;
+    uint32_t layout_offset = 0u;
+    QwPdfRenderTextEntry *entry;
+    QwPdfRenderOp *op;
+    uint32_t color;
+    double advance_x = 0.0;
+    double advance_y = 0.0;
+    int vertical = 0;
+    int have_vertical = 0;
+
+    if (layout == NULL || interpreter->layout_scope_depth == 0u)
+        return 0;
+    scope = interpreter->layout_scopes[interpreter->layout_scope_depth - 1u];
+    if (scope == QW_PDF_LAYOUT_NO_SCOPE || scope == QW_PDF_LAYOUT_NO_INDEX)
+        return 0;
+    scope_content = qw_pdf_layout_scope_content(layout, scope, &scope_size);
+    if (scope_content == NULL || source_offset > scope_size)
+        return 0;
+    if (source_end > scope_size)
+        source_end = scope_size;
+    if (source_end <= source_offset)
+        return 0;
+    /* Collect the layout glyphs whose first source byte falls inside this token.
+     * layout glyph order is paint order, so the slice keeps the authored order. */
+    for (i = 0u; i < interpreter->layout_info.glyph_count; ++i) {
+        const QwPdfLayoutGlyph *glyph = qw_pdf_layout_glyph(layout, (uint32_t)i);
+        if (glyph != NULL && glyph->scope == scope &&
+            glyph->offset >= source_offset && glyph->offset < source_end)
+            ++glyph_count;
+    }
+    if (glyph_count > sizeof(stack_ids) / sizeof(stack_ids[0])) {
+        glyph_ids = (uint32_t *)malloc(glyph_count * sizeof(uint32_t));
+        if (glyph_ids == NULL) {
+            interpreter->stop = 1;
+            return 1;
+        }
+    }
+    glyph_count = 0u;
+    for (i = 0u; i < interpreter->layout_info.glyph_count; ++i) {
+        const QwPdfLayoutGlyph *glyph = qw_pdf_layout_glyph(layout, (uint32_t)i);
+        if (glyph != NULL && glyph->scope == scope &&
+            glyph->offset >= source_offset && glyph->offset < source_end)
+            glyph_ids[glyph_count++] = (uint32_t)i;
+    }
+    /* A layout font of kind TYPE3 stays on the legacy CharProc path. */
+    if (glyph_count > 0u) {
+        const QwPdfLayoutGlyph *first =
+            qw_pdf_layout_glyph(layout, glyph_ids[0]);
+        const QwPdfLayoutFont *font =
+            first != NULL && first->font != QW_PDF_LAYOUT_NO_FONT
+                ? qw_pdf_layout_font(layout, first->font)
+                : NULL;
+        if (font != NULL && font->kind == QW_PDF_LAYOUT_FONT_TYPE3) {
+            if (glyph_ids != stack_ids)
+                free(glyph_ids);
+            return 0;
+        }
+        if (first != NULL) {
+            vertical = first->writing_mode == QW_PDF_LAYOUT_WRITING_VERTICAL;
+            have_vertical = 1;
+        }
+    }
+    /* Clusters touched by this token: their Unicode scalars are the text
+     * projection and glyphless clusters carry the blank advance. */
+    for (i = 0u; i < interpreter->layout_info.source_count; ++i) {
+        const QwPdfLayoutSourceChar *source =
+            qw_pdf_layout_source(layout, (uint32_t)i);
+        size_t c;
+        int known = 0;
+        if (source == NULL || source->scope != scope ||
+            source->offset < source_offset || source->offset >= source_end)
+            continue;
+        for (c = 0u; c < cluster_count; ++c) {
+            if (clusters[c] == source->cluster) {
+                known = 1;
+                break;
+            }
+        }
+        if (known)
+            continue;
+        if (cluster_count == cluster_capacity) {
+            size_t next = cluster_capacity == 0u ? 16u : cluster_capacity * 2u;
+            uint32_t *grown =
+                (uint32_t *)realloc(clusters, next * sizeof(uint32_t));
+            if (grown == NULL) {
+                free(clusters);
+                if (glyph_ids != stack_ids)
+                    free(glyph_ids);
+                interpreter->stop = 1;
+                return 1;
+            }
+            clusters = grown;
+            cluster_capacity = next;
+        }
+        clusters[cluster_count++] = source->cluster;
+    }
+    if (glyph_count == 0u && cluster_count == 0u) {
+        free(clusters);
+        if (glyph_ids != stack_ids)
+            free(glyph_ids);
+        return 0;
+    }
+    /* Text projection: cluster Unicode scalars in source order encoded as
+     * real UTF-8 (no byte-to-UTF-8 widening). */
+    for (i = 0u; i < cluster_count; ++i) {
+        const QwPdfLayoutCluster *cluster =
+            qw_pdf_layout_cluster(layout, clusters[i]);
+        const uint32_t *scalars;
+        uint32_t s;
+        size_t bytes_needed;
+        if (cluster == NULL)
+            continue;
+        scalars = qw_pdf_layout_unicode(layout, cluster->unicode_offset,
+                                        cluster->unicode_count);
+        if (scalars == NULL)
+            continue;
+        bytes_needed = utf8_length + (size_t)cluster->unicode_count * 4u;
+        if (bytes_needed > utf8_capacity) {
+            size_t next = utf8_capacity == 0u ? 64u : utf8_capacity;
+            char *grown;
+            while (next < bytes_needed)
+                next *= 2u;
+            grown = (char *)realloc(utf8, next);
+            if (grown == NULL) {
+                free(utf8);
+                free(clusters);
+                if (glyph_ids != stack_ids)
+                    free(glyph_ids);
+                interpreter->stop = 1;
+                return 1;
+            }
+            utf8 = grown;
+            utf8_capacity = next;
+        }
+        for (s = 0u; s < cluster->unicode_count; ++s)
+            utf8_length += qw_pdf_utf8_put(utf8 + utf8_length, scalars[s]);
+        if (!have_vertical) {
+            vertical =
+                cluster->writing_mode == QW_PDF_LAYOUT_WRITING_VERTICAL;
+            have_vertical = 1;
+        }
+        if (cluster->glyph_count == 0u) {
+            advance_x += cluster->advance.dx;
+            advance_y += cluster->advance.dy;
+        }
+    }
+    for (i = 0u; i < glyph_count; ++i) {
+        const QwPdfLayoutGlyph *glyph =
+            qw_pdf_layout_glyph(layout, glyph_ids[i]);
+        if (glyph != NULL) {
+            advance_x += glyph->advance.dx;
+            advance_y += glyph->advance.dy;
+        }
+    }
+    if ((utf8_length == 0u && glyph_count == 0u) ||
+        !qw_pdf_append_string(interpreter, utf8 != NULL ? utf8 : "",
+                              utf8_length, &text_offset, &text_length)) {
+        free(utf8);
+        free(clusters);
+        if (glyph_ids != stack_ids)
+            free(glyph_ids);
+        return 1;
+    }
+    free(utf8);
+    if (interpreter->state.font_name[0] != '\0') {
+        qw_pdf_append_string(interpreter, interpreter->state.font_name,
+                             strlen(interpreter->state.font_name), &font_offset,
+                             &font_length);
+    }
+    qw_pdf_append_string(interpreter, (const char *)bytes, length, &raw_offset,
+                         &raw_length);
+    if (!qw_pdf_layout_reserve(interpreter, glyph_count, &layout_offset)) {
+        free(clusters);
+        if (glyph_ids != stack_ids)
+            free(glyph_ids);
+        return 1;
+    }
+    for (i = 0u; i < glyph_count; ++i) {
+        const QwPdfLayoutGlyph *glyph =
+            qw_pdf_layout_glyph(layout, glyph_ids[i]);
+        QwPdfRenderLayoutGlyph *record =
+            &interpreter->layout_glyphs[layout_offset + i];
+        memset(record, 0, sizeof(*record));
+        if (glyph != NULL) {
+            QwPdfRenderMatrix placement;
+            placement.a = glyph->matrix.a;
+            placement.b = glyph->matrix.b;
+            placement.c = glyph->matrix.c;
+            placement.d = glyph->matrix.d;
+            placement.e = glyph->matrix.e;
+            placement.f = glyph->matrix.f;
+            record->matrix = qw_pdf_multiply(placement, interpreter->page_ctm);
+            record->glyph_id = glyph->id;
+            record->cluster_id = glyph->cluster;
+            record->source_offset =
+                glyph->offset <= UINT32_MAX ? (uint32_t)glyph->offset : 0u;
+            record->source_span = glyph->span;
+            {
+                /* Em size along the writing axis and the layout pen displacement
+                 * give the full-em advance ratio used by glyph hinting; no
+                 * width is recomputed from the text projection. */
+                double em = glyph->writing_mode ==
+                                    QW_PDF_LAYOUT_WRITING_VERTICAL
+                                ? hypot(glyph->matrix.c, glyph->matrix.d)
+                                : hypot(glyph->matrix.a, glyph->matrix.b);
+                double advance = hypot(glyph->advance.dx, glyph->advance.dy);
+                double ratio = em > 0.0 ? advance / em * 1000.0 : 0.0;
+                record->advance_1000 =
+                    ratio > 0.0 && ratio < 65535.0
+                        ? (uint32_t)(ratio + 0.5)
+                        : 0u;
+            }
+            record->flags = glyph->flags;
+            record->visibility = (uint8_t)glyph->visibility;
+            record->mapping_source = (uint8_t)glyph->mapping_source;
+            record->writing_mode = (uint8_t)glyph->writing_mode;
+            record->direction = (uint8_t)glyph->direction;
+        } else {
+            record->matrix = qw_pdf_identity();
+        }
+    }
+    interpreter->layout_glyph_count += glyph_count;
+    free(clusters);
+    if (glyph_ids != stack_ids)
+        free(glyph_ids);
+    if (!qw_pdf_ensure_text_capacity(interpreter))
+        return 1;
+    entry = &interpreter->texts[interpreter->text_count];
+    memset(entry, 0, sizeof(*entry));
+    entry->offset = text_offset;
+    entry->length = text_length;
+    entry->font_offset = font_offset;
+    entry->font_length = font_length;
+    entry->raw_offset = raw_offset;
+    entry->raw_length = raw_length;
+    entry->mode = (uint8_t)interpreter->state.text_render_mode;
+    entry->stroke_color = 0xFF000000u |
+                          ((uint32_t)(interpreter->state.stroke[0] * 255.0) &
+                           0xFFu) << 16 |
+                          ((uint32_t)(interpreter->state.stroke[1] * 255.0) &
+                           0xFFu) << 8 |
+                          ((uint32_t)(interpreter->state.stroke[2] * 255.0) &
+                           0xFFu);
+    entry->stroke_width = interpreter->state.line_width;
+    entry->font_index = UINT32_MAX;
+    entry->glyph_offset = 0u;
+    entry->glyph_count = (uint32_t)glyph_count;
+    entry->layout_glyph_offset = layout_offset;
+    entry->layout_glyph_count = (uint32_t)glyph_count;
+    entry->flags = QW_PDF_RENDER_TEXT_FLAG_LAYOUT;
+    op = qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_TEXT);
+    if (op == NULL)
+        return 1;
+    color = 0xFF000000u |
+            ((uint32_t)(interpreter->state.fill[0] * 255.0) & 0xFFu) << 16 |
+            ((uint32_t)(interpreter->state.fill[1] * 255.0) & 0xFFu) << 8 |
+            ((uint32_t)(interpreter->state.fill[2] * 255.0) & 0xFFu);
+    op->data.text.matrix = qw_pdf_text_placement(interpreter);
+    op->data.text.x = op->data.text.matrix.e;
+    op->data.text.y = op->data.text.matrix.f;
+    op->data.text.size = interpreter->state.font_size;
+    op->data.text.color = color;
+    op->data.text.text_index = (uint32_t)interpreter->text_count;
+    op->data.text.char_spacing = interpreter->state.char_spacing;
+    op->data.text.word_spacing = interpreter->state.word_spacing;
+    if (entry->mode >= 4u && entry->mode <= 7u && glyph_count != 0u) {
+        if (interpreter->last_clip_op != 0u)
+            interpreter->ops[interpreter->last_clip_op - 1u]
+                .data.text.defer_clip = 1;
+        interpreter->last_clip_op = interpreter->op_count;
+    }
+    ++interpreter->text_count;
+    qw_pdf_layout_advance_text(interpreter, advance_x, advance_y, vertical);
+    return 1;
+}
+
 static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes,
-                             size_t length) {
+                             size_t length, uint64_t source_offset,
+                             uint64_t source_end) {
     char local_utf8[1024];
     char *utf8 = local_utf8;
     size_t length_utf8 = 0u;
@@ -261,6 +653,9 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
             return;
         }
     }
+    if (qw_pdf_layout_show_text(interpreter, bytes, length, source_offset,
+                                source_end))
+        return;
     /* Resolve the glyphs first: custom subset codes (0x01..0x0B and friends)
      * are drawable even though they do not form printable UTF-8, so the
      * readable string below is a projection and never a precondition. */
@@ -323,6 +718,7 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
         return;
     }
     entry = &interpreter->texts[interpreter->text_count];
+    memset(entry, 0, sizeof(*entry));
     entry->offset = text_offset;
     entry->length = text_length;
     entry->font_offset = font_offset;
@@ -397,6 +793,8 @@ void qw_pdf_show_token(QwPdfInterpreter *interpreter, QwPdfToken *token) {
     uint8_t local[512];
     QwPdfToken decoded = {0};
     QwPdfLexer input = token->encoded;
+    uint64_t source_offset = (uint64_t)token->encoded.pos;
+    uint64_t source_end = (uint64_t)token->encoded.size;
     if (token->length == 0u) return;
     if (token->length > SIZE_MAX / 2u || token->length > UINT32_MAX) {
         interpreter->stop = 1;
@@ -410,7 +808,8 @@ void qw_pdf_show_token(QwPdfInterpreter *interpreter, QwPdfToken *token) {
     }
     if (input.data[input.pos++] == '(') qw_pdf_lexer_string(&input, &decoded);
     else qw_pdf_lexer_hex(&input, &decoded);
-    qw_pdf_show_text(interpreter, decoded.bytes, decoded.length);
+    qw_pdf_show_text(interpreter, decoded.bytes, decoded.length,
+                     source_offset, source_end);
     if (decoded.bytes != local) free(decoded.bytes);
 }
 

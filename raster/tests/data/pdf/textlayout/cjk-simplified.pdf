@@ -1,0 +1,86 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /QwT06CJK /Encoding /Identity-H /DescendantFonts [2 0 R] /ToUnicode 4 0 R >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /CIDFontType2 /BaseFont /QwT06CJK /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 3 0 R /DW 1000 >>
+endobj
+3 0 obj
+<< /Type /FontDescriptor /FontName /QwT06CJK /Flags 4 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>
+endobj
+4 0 obj
+<< /Length 624 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /QwT06CMap def
+/CMapType 2 def
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+22 beginbfchar
+<0001> <4E2D>
+<0002> <6587>
+<0003> <6D4B>
+<0004> <8BD5>
+<0005> <FF1A>
+<0006> <5408>
+<0007> <540C>
+<0008> <3001>
+<0009> <6761>
+<000A> <6B3E>
+<000B> <3001>
+<000C> <7B7E>
+<000D> <540D>
+<000E> <3002>
+<000F> <3072>
+<0010> <3089>
+<0011> <304C>
+<0012> <306A>
+<0013> <30AB>
+<0014> <30BF>
+<0015> <30AB>
+<0016> <30CA>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+
+endstream
+endobj
+5 0 obj
+<< /Length 127 >>
+stream
+BT /F1 18 Tf 1 0 0 1 20 60 Tm <000100020003000400050006000700080009000A000B000C000D000E000F0010001100120013001400150016> Tj ET
+
+endstream
+endobj
+6 0 obj
+<< /Type /Pages /Kids [7 0 R] /Count 1 >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 6 0 R /MediaBox [0 0 300 120] /Resources << /Font << /F1 1 0 R >> >> /Contents 5 0 R >>
+endobj
+8 0 obj
+<< /Type /Catalog /Pages 6 0 R >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000148 00000 n 
+0000000329 00000 n 
+0000000493 00000 n 
+0000001168 00000 n 
+0000001346 00000 n 
+0000001403 00000 n 
+0000001529 00000 n 
+trailer
+<< /Size 9 /Root 8 0 R >>
+startxref
+1578
+%%EOF

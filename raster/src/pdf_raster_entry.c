@@ -22,6 +22,7 @@ QwStatus qw_pdf_raster_options_init(QwPdfRasterOptions *options) {
     options->max_pixels = QW_RASTER_DEFAULT_PIXELS;
     options->has_viewport = 0;
     options->allow_truncated = 0;
+    options->has_device_rect = 0;
     return QW_STATUS_OK;
 }
 

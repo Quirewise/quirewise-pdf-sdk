@@ -1,18 +1,51 @@
 {
   "schema": 1,
-  "updated": "2026-12-15",
+  "updated": "2026-12-19",
   "note": "Pinned Quirewise commits for the native build. CI clones exactly these; never builds floating main.",
   "repos": [
-    { "name": "quirewise-types", "commit": "7b6f919937db1d7fad2d44682b45c8b86da9f635" },
-    { "name": "quirewise-core", "commit": "06e90321250b192d6672c80ec4ecb5e16623c7ee" },
-    { "name": "quirewise-charset", "commit": "d997cc61442c08e5c38b519621bbee57e71ff342" },
-    { "name": "quirewise-crypto", "commit": "312efbc681ee420eb44b95a253ec16211cde513b" },
-    { "name": "quirewise-deflate", "commit": "f6c72d6b1c8d559b2843acb1f41da84609247a1c" },
-    { "name": "quirewise-png", "commit": "f24312ad7749cbc6c8f92ee965488bc7b011384e" },
-    { "name": "quirewise-jpeg", "commit": "4c616382c09fa0449fcb72c2587548700758fe6e" },
-    { "name": "quirewise-jp2", "commit": "9dabf6e3cc40415b9402b5a38c0dce2f374d9b69" },
-    { "name": "quirewise-jbig2", "commit": "4741700f5d0422ca53f82d875ccda3a3e5b55817" },
-    { "name": "quirewise-ccitt", "commit": "f1ad5b60ce73cda6f97f76f5131206e64cf314c0" },
-    { "name": "quirewise-pdf", "commit": "fd957772ab776d11d73c88c951653abe50cd70cf" }
+    {
+      "name": "quirewise-types",
+      "commit": "52b043d2f327e4a27d031874bb3ed84442888943"
+    },
+    {
+      "name": "quirewise-core",
+      "commit": "f8874fb7601515e6373b5d01856ffeb84a0ec2da"
+    },
+    {
+      "name": "quirewise-charset",
+      "commit": "b5df2b72bf8f15269437662ffcce65ff44a26a03"
+    },
+    {
+      "name": "quirewise-crypto",
+      "commit": "c002a02902981433939713c72647324a4fda0fe7"
+    },
+    {
+      "name": "quirewise-deflate",
+      "commit": "56851fdb7648d5a36e964542ca8c22f20ac9406b"
+    },
+    {
+      "name": "quirewise-png",
+      "commit": "7524bf20cc68799c6f2944bf82258c672f5a43eb"
+    },
+    {
+      "name": "quirewise-jpeg",
+      "commit": "ce4b92510dc9f87bc0f949a9975a641bd1e769f3"
+    },
+    {
+      "name": "quirewise-jp2",
+      "commit": "9264d355e1253f159d1ae540b3b124589ecfe838"
+    },
+    {
+      "name": "quirewise-jbig2",
+      "commit": "f051643d9545a99fb7a293f07225c8bb8b0645a7"
+    },
+    {
+      "name": "quirewise-ccitt",
+      "commit": "e1a2dae2da46486e3a69a91d43ed44b607b105c7"
+    },
+    {
+      "name": "quirewise-pdf",
+      "commit": "9ee4dec749988464f66d7a0cbeb0d014c6c15bc1"
+    }
   ]
 }

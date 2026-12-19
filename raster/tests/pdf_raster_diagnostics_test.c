@@ -207,7 +207,7 @@ static void test_coverage(void) {
           "diagnostics cover truncation");
     CHECK((coverage & QW_PDF_RASTER_DIAG_COMPLETE_ACCOUNTING) != 0u,
           "diagnostics declare complete accounting");
-    CHECK(qw_pdf_raster_abi_version() == 3u, "raster ABI stays 3");
+    CHECK(qw_pdf_raster_abi_version() == 4u, "raster ABI is 4 (layout additions)");
 }
 
 static void test_image_payload_accounting(void) {

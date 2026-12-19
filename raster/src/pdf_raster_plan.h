@@ -21,4 +21,13 @@ QwStatus qw_raster_plan_extent(double width, double height, double scale,
                                int allow_truncated, int *out_width,
                                int *out_height, int *out_truncated);
 
+/* Extent for a device-aligned band: the width and height are already integer
+ * device pixels, so no display/user round trip can add a row or column. The
+ * pixel budget and whole-bottom-row truncation behave like
+ * qw_raster_plan_extent(). */
+QwStatus qw_raster_plan_device_extent(int width, int height,
+                                      size_t max_pixels, int allow_truncated,
+                                      int *out_width, int *out_height,
+                                      int *out_truncated);
+
 #endif /* QUIREWISE_PDF_RASTER_PLAN_H */

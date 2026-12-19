@@ -1,4 +1,9 @@
+import os
+import tempfile
 import unittest
+from unittest import mock
+
+import build_native
 from upstream import sdk_changes, latest_native, next_patch_tag, resolve, review_reason
 
 
@@ -80,3 +85,36 @@ class NativeChannel(unittest.TestCase):
         items.append(entry('native-v0.3.0', '6'))
         with self.assertRaises(ValueError):
             next_patch_tag(latest_native(items)['tag_name'])
+
+
+class SourceLock(unittest.TestCase):
+    def test_matching_checkout_heads(self):
+        lock = {'repos': [{'name': 'quirewise-types', 'commit': 'a' * 40},
+                          {'name': 'quirewise-core', 'commit': 'b' * 40}]}
+        with tempfile.TemporaryDirectory() as root:
+            for name in ('quirewise-types', 'quirewise-core'):
+                os.makedirs(os.path.join(root, name))
+            with mock.patch.object(build_native, '_head_sha',
+                                   side_effect=['a' * 40, 'b' * 40]):
+                self.assertEqual(build_native.source_mismatches(lock, root), [])
+
+    def test_wrong_or_unreadable_head_is_reported(self):
+        lock = {'repos': [{'name': 'quirewise-types', 'commit': 'a' * 40},
+                          {'name': 'quirewise-core', 'commit': 'b' * 40}]}
+        with tempfile.TemporaryDirectory() as root:
+            for name in ('quirewise-types', 'quirewise-core'):
+                os.makedirs(os.path.join(root, name))
+            with mock.patch.object(build_native, '_head_sha',
+                                   side_effect=['f' * 40, None]):
+                mismatches = build_native.source_mismatches(lock, root)
+        self.assertEqual([item['name'] for item in mismatches],
+                         ['quirewise-types', 'quirewise-core'])
+        self.assertEqual(mismatches[0]['actual'], 'f' * 40)
+        self.assertIsNone(mismatches[1]['actual'])
+
+    def test_missing_checkout_is_left_to_the_missing_sources_check(self):
+        lock = {'repos': [{'name': 'quirewise-types', 'commit': 'a' * 40}]}
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch.object(build_native, '_head_sha') as head:
+                self.assertEqual(build_native.source_mismatches(lock, root), [])
+                head.assert_not_called()

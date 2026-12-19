@@ -6,5 +6,7 @@ build-*/
 /dist/
 /bindings/dart/.dart_tool/
 /bindings/dart/pubspec.lock
+/examples/dart_reader/.dart_tool/
+/examples/dart_reader/reader-out/
 /native/tools/__pycache__/
 /candidate.md

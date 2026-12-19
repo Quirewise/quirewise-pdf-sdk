@@ -57,7 +57,14 @@ add_library(quirewise_pdf_view ${QW_LIBRARY_TYPE}
     src/pdf_view_metadata.c
     src/pdf_view_cancel.c
     src/pdf_view_content.c
-    src/pdf_view_content_parse.c)
+    src/pdf_view_content_parse.c
+    src/pdf_view_semantic.c
+    src/pdf_view_reading_order.c
+    src/pdf_view_text.c
+    src/pdf_view_text_norm.c
+    src/pdf_view_text_map.c
+    src/pdf_view_layout.c
+    src/pdf_view_analysis.c)
 add_library(Quirewise::PdfView ALIAS quirewise_pdf_view)
 set_target_properties(quirewise_pdf_view PROPERTIES
     EXPORT_NAME PdfView
@@ -65,6 +72,15 @@ set_target_properties(quirewise_pdf_view PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     C_STANDARD 11
     C_STANDARD_REQUIRED ON)
+if(WIN32 AND QUIREWISE_PDF_VIEW_BUILD_SHARED)
+    # The import library records the bare DLL name (quirewise_pdf_view.dll);
+    # emit exactly that file instead of MinGW's lib-prefixed default.
+    set_target_properties(quirewise_pdf_view PROPERTIES PREFIX "")
+endif()
+if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "GNU" AND QUIREWISE_PDF_VIEW_BUILD_SHARED)
+    # Keep the shared component self-contained: no libgcc_s import.
+    target_link_options(quirewise_pdf_view PRIVATE -static)
+endif()
 target_link_libraries(quirewise_pdf_view
     PUBLIC Quirewise::Types Quirewise::Core Quirewise::Pdf)
 target_compile_features(quirewise_pdf_view PUBLIC c_std_11)
@@ -86,6 +102,20 @@ if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
 endif()
 if(UNIX)
     target_link_libraries(quirewise_pdf_view PUBLIC m)
+endif()
+if(QUIREWISE_PDF_VIEW_BUILD_SHARED)
+    if(WIN32)
+        set(_qw_view_exports
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_view.def")
+        target_link_options(quirewise_pdf_view PRIVATE "${_qw_view_exports}")
+    else()
+        set(_qw_view_exports
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_view.map")
+        target_link_options(quirewise_pdf_view PRIVATE
+            "-Wl,--version-script=${_qw_view_exports}")
+    endif()
+    set_property(TARGET quirewise_pdf_view APPEND PROPERTY
+        LINK_DEPENDS "${_qw_view_exports}")
 endif()
 
 install(TARGETS quirewise_pdf_view EXPORT QuirewisePdfViewTargets
@@ -291,5 +321,61 @@ if(BUILD_TESTING)
     add_test(NAME quirewise_pdf_view_type1_test
         COMMAND quirewise_pdf_view_type1_test)
     set_tests_properties(quirewise_pdf_view_type1_test PROPERTIES
+        ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_view_semantic_test
+        tests/pdf_view_semantic_test.c)
+    target_compile_features(quirewise_pdf_view_semantic_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_view_semantic_test PRIVATE Quirewise::PdfView)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_view_semantic_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_view_semantic_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_view_semantic_test
+        COMMAND quirewise_pdf_view_semantic_test)
+    set_tests_properties(quirewise_pdf_view_semantic_test PROPERTIES
+        ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_view_reading_order_test
+        tests/pdf_view_reading_order_test.c)
+    target_compile_features(quirewise_pdf_view_reading_order_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_view_reading_order_test PRIVATE Quirewise::PdfView)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_view_reading_order_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_view_reading_order_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_view_reading_order_test
+        COMMAND quirewise_pdf_view_reading_order_test)
+    set_tests_properties(quirewise_pdf_view_reading_order_test PROPERTIES
+        ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_view_text_test
+        tests/pdf_view_text_test.c)
+    target_compile_features(quirewise_pdf_view_text_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_view_text_test PRIVATE Quirewise::PdfView)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_view_text_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_view_text_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_view_text_test
+        COMMAND quirewise_pdf_view_text_test)
+    set_tests_properties(quirewise_pdf_view_text_test PROPERTIES
+        ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_view_text_complex_test
+        tests/pdf_view_text_complex_test.c)
+    target_compile_features(quirewise_pdf_view_text_complex_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_view_text_complex_test PRIVATE Quirewise::PdfView)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_view_text_complex_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_view_text_complex_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_view_text_complex_test
+        COMMAND quirewise_pdf_view_text_complex_test)
+    set_tests_properties(quirewise_pdf_view_text_complex_test PROPERTIES
         ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
 endif()

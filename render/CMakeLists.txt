@@ -63,6 +63,15 @@ set_target_properties(quirewise_pdf_render PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     C_STANDARD 11
     C_STANDARD_REQUIRED ON)
+if(WIN32 AND QUIREWISE_PDF_RENDER_BUILD_SHARED)
+    # The import library records the bare DLL name (quirewise_pdf_render.dll);
+    # emit exactly that file instead of MinGW's lib-prefixed default.
+    set_target_properties(quirewise_pdf_render PROPERTIES PREFIX "")
+endif()
+if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "GNU" AND QUIREWISE_PDF_RENDER_BUILD_SHARED)
+    # Keep the shared component self-contained: no libgcc_s import.
+    target_link_options(quirewise_pdf_render PRIVATE -static)
+endif()
 target_link_libraries(quirewise_pdf_render
     PUBLIC Quirewise::Types Quirewise::Core Quirewise::Pdf Quirewise::PdfView)
 target_compile_features(quirewise_pdf_render PUBLIC c_std_11)
@@ -78,6 +87,21 @@ else()
 endif()
 if(UNIX)
     target_link_libraries(quirewise_pdf_render PUBLIC m)
+endif()
+if(QUIREWISE_PDF_RENDER_BUILD_SHARED)
+    if(WIN32)
+        set(_qw_render_exports
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_render.def")
+        target_link_options(quirewise_pdf_render PRIVATE
+            "${_qw_render_exports}")
+    else()
+        set(_qw_render_exports
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_render.map")
+        target_link_options(quirewise_pdf_render PRIVATE
+            "-Wl,--version-script=${_qw_render_exports}")
+    endif()
+    set_property(TARGET quirewise_pdf_render APPEND PROPERTY
+        LINK_DEPENDS "${_qw_render_exports}")
 endif()
 
 install(TARGETS quirewise_pdf_render EXPORT QuirewisePdfRenderTargets

@@ -65,41 +65,18 @@ jobs:
       - uses: dart-lang/setup-dart@v1
       - if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
-      - name: Fetch previous release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PREVIOUS: ${{ needs.discover.outputs.previous }}
-        shell: bash
-        run: gh release download "$PREVIOUS" -p '${{ matrix.file }}' -D baseline
       - run: python native/tools/clone_quirewise.py
       - run: python native/tools/build_native.py
-      - name: Compare ABI, memory, orientation, typography and latency
+      - name: Verify native ABI, text, orientation, typography and latency
         shell: bash
         run: |
           set -eo pipefail
-          python native/tools/verify_native.py dist/${{ matrix.file }} --baseline baseline/${{ matrix.file }} --fixture build/smoke.pdf | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Test Dart with the candidate
-        working-directory: bindings/dart
-        shell: bash
-        run: |
-          set -euo pipefail
-          dart pub get
-          dart analyze
-          # The legacy-only suite runs against the verified ABI 2 binary below.
-          mapfile -d '' -t current < <(find test -name '*_test.dart' ! -path test/legacy_region_test.dart -print0)
-          test "${#current[@]}" -gt 0
-          dart test -r expanded "${current[@]}" | tee tests.log
-          if grep -Eq '~[1-9]|Skip:' tests.log; then exit 1; fi
-        env:
-          QUIREWISE_DLL: ${{ github.workspace }}/dist/${{ matrix.file }}
-          QUIREWISE_TEST_PDF: ${{ github.workspace }}/build/smoke.pdf
-      - name: Verify the legacy ABI 2 region fallback
+          python native/tools/verify_native.py dist/${{ matrix.file }} --fixture build/smoke.pdf | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Fetch a real ABI 2 library for rejection tests
         working-directory: bindings/dart
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          QUIREWISE_EXPECT_LEGACY: '1'
-          QUIREWISE_DLL: ${{ github.workspace }}/legacy/${{ matrix.file }}
         run: |
           set -euo pipefail
           gh release download native-v0.2.5 --pattern '${{ matrix.file }}' --dir ../../legacy
@@ -109,8 +86,41 @@ jobs:
             *) exit 1 ;;
           esac
           echo "$hash  ../../legacy/${{ matrix.file }}" | sha256sum -c -
-          dart test -r expanded test/legacy_region_test.dart | tee legacy.log
-          if grep -Eq '~[1-9]|Skip:' legacy.log; then exit 1; fi
+          python ../../native/tools/verify_abi.py ../../legacy/${{ matrix.file }} --expect-mismatch
+      - name: Test Dart with the candidate
+        working-directory: bindings/dart
+        shell: bash
+        env:
+          QUIREWISE_DLL: ${{ github.workspace }}/dist/${{ matrix.file }}
+          QUIREWISE_ABI2_LIBRARY: ${{ github.workspace }}/legacy/${{ matrix.file }}
+          QUIREWISE_TEST_FONT_DIR: ${{ github.workspace }}/.native/src/quirewise-pdf/assets
+        run: |
+          set -euo pipefail
+          dart pub get
+          dart format --output=none --set-exit-if-changed lib test example
+          dart analyze
+          mapfile -d '' -t current < <(find test -name '*_test.dart' -print0)
+          test "${#current[@]}" -gt 0
+          dart test -r expanded "${current[@]}" | tee tests.log
+          if grep -Eq '~[1-9]|Skip:' tests.log; then exit 1; fi
+      - name: Test the standalone reader example
+        working-directory: examples/dart_reader
+        shell: bash
+        env:
+          QUIREWISE_DLL: ${{ github.workspace }}/dist/${{ matrix.file }}
+          QUIREWISE_ABI2_LIBRARY: ${{ github.workspace }}/legacy/${{ matrix.file }}
+        run: |
+          set -euo pipefail
+          dart pub get
+          dart format --output=none --set-exit-if-changed lib bin test
+          dart analyze
+          dart test -r expanded | tee tests.log
+          if grep -Eq '~[1-9]|Skip:' tests.log; then exit 1; fi
+          dart run bin/quirewise_reader.dart \
+            --pdf ../../bindings/dart/test/fixtures/text/cjk-lines.pdf \
+            --lib "$QUIREWISE_DLL" \
+            --out "${{ runner.temp }}/reader-out" \
+            --zoom 2.0 --rotate 0
       - uses: actions/upload-artifact@v6
         with:
           name: tested-${{ matrix.file }}
@@ -151,9 +161,9 @@ jobs:
           git tag "$TAG"
           (cd dist && sha256sum quirewise.dll libquirewise.so > SHA256SUMS)
           cat > notes.md <<EOF
-          Windows and Linux x64 · ABI 2
+          Windows and Linux x64 · ABI 3
 
-          This patch updates the [pinned Quirewise sources](https://github.com/$GITHUB_REPOSITORY/compare/$PREVIOUS...$TAG). Download the library for your platform and verify it against \`SHA256SUMS\`. Keep the Dart bindings on the same tag.
+          This patch updates the [pinned Quirewise sources](https://github.com/$GITHUB_REPOSITORY/compare/$PREVIOUS...$TAG). Download the library for your platform and verify it against \`SHA256SUMS\`. Keep the Dart bindings on the same tag; ABI 2 binaries are rejected explicitly. See [docs/MIGRATION-ABI-3.md](docs/MIGRATION-ABI-3.md) and [bindings/dart/MIGRATION-0.65.md](bindings/dart/MIGRATION-0.65.md).
 
           本次补丁更新了 [Quirewise 依赖](https://github.com/$GITHUB_REPOSITORY/compare/$PREVIOUS...$TAG)。请选择对应平台的动态库，用 \`SHA256SUMS\` 核对文件，并使用相同标签的 Dart 绑定。
 

@@ -314,8 +314,10 @@ void qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
                     color_op->data.color.b = rgb[2];
                 }
             }
+            qw_pdf_layout_push_unknown(interpreter);
             qw_pdf_interpret_stream(interpreter, pattern.content,
                                     pattern.content_size);
+            qw_pdf_layout_pop_scope(interpreter);
             interpreter->state = interpreter->stack[--interpreter->depth];
         }
     }

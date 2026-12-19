@@ -77,6 +77,10 @@ endif()
 
 add_library(quirewise_pdf_raster ${QW_LIBRARY_TYPE}
     src/pdf_raster.c
+    src/pdf_scan.c
+    src/pdf_resample.c
+    src/pdf_glyph_cache.c
+    src/pdf_sample.c
     src/pdf_raster_color.c
     src/pdf_raster_path.c
     src/pdf_raster_paint.c
@@ -93,6 +97,15 @@ set_target_properties(quirewise_pdf_raster PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     C_STANDARD 11
     C_STANDARD_REQUIRED ON)
+if(WIN32 AND QUIREWISE_PDF_RASTER_BUILD_SHARED)
+    # The import library records the bare DLL name (quirewise_pdf_raster.dll);
+    # emit exactly that file instead of MinGW's lib-prefixed default.
+    set_target_properties(quirewise_pdf_raster PROPERTIES PREFIX "")
+endif()
+if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "GNU" AND QUIREWISE_PDF_RASTER_BUILD_SHARED)
+    # Keep the shared component self-contained: no libgcc_s import.
+    target_link_options(quirewise_pdf_raster PRIVATE -static)
+endif()
 target_link_libraries(quirewise_pdf_raster
     PUBLIC Quirewise::Types Quirewise::Core Quirewise::Jpeg
            Quirewise::Jp2 Quirewise::Jbig2 Quirewise::Pdf Quirewise::PdfView
@@ -109,7 +122,23 @@ else()
         -Wshadow -Wstrict-prototypes -Wmissing-prototypes)
 endif()
 if(UNIX)
-    target_link_libraries(quirewise_pdf_raster PUBLIC m)
+    find_package(Threads REQUIRED)
+    target_link_libraries(quirewise_pdf_raster PUBLIC m Threads::Threads)
+endif()
+if(QUIREWISE_PDF_RASTER_BUILD_SHARED)
+    if(WIN32)
+        set(_qw_raster_exports
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_raster.def")
+        target_link_options(quirewise_pdf_raster PRIVATE
+            "${_qw_raster_exports}")
+    else()
+        set(_qw_raster_exports
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_raster.map")
+        target_link_options(quirewise_pdf_raster PRIVATE
+            "-Wl,--version-script=${_qw_raster_exports}")
+    endif()
+    set_property(TARGET quirewise_pdf_raster APPEND PROPERTY
+        LINK_DEPENDS "${_qw_raster_exports}")
 endif()
 
 install(TARGETS quirewise_pdf_raster EXPORT QuirewisePdfRasterTargets
@@ -138,6 +167,8 @@ install(FILES
 option(QUIREWISE_PDF_RASTER_BUILD_TOOL "Build the pdfrasterdump golden tool" ON)
 option(QUIREWISE_PDF_RASTER_BUILD_CONSUMER_EXAMPLE
        "Build the minimal native consumer example" ON)
+option(QUIREWISE_PDF_RASTER_BUILD_BENCH
+       "Build the glyph-cache and lifecycle benchmark tool" ON)
 
 if(QUIREWISE_PDF_RASTER_BUILD_TOOL)
     add_executable(pdfrasterdump tools/pdfrasterdump.c)
@@ -161,6 +192,23 @@ if(QUIREWISE_PDF_RASTER_BUILD_CONSUMER_EXAMPLE)
     else()
         target_compile_options(quirewise_native_consumer PRIVATE -Wall -Wextra
             -Wpedantic)
+    endif()
+endif()
+
+if(QUIREWISE_PDF_RASTER_BUILD_BENCH AND NOT QUIREWISE_PDF_RASTER_BUILD_SHARED)
+    add_executable(raster_bench tools/raster_bench.c)
+    target_compile_features(raster_bench PRIVATE c_std_11)
+    target_include_directories(raster_bench PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(raster_bench PRIVATE Quirewise::PdfRaster)
+    if(WIN32)
+        # Working-set/peak-memory sampling.
+        target_link_libraries(raster_bench PRIVATE psapi)
+    endif()
+    if(MSVC)
+        target_compile_options(raster_bench PRIVATE /W4)
+    else()
+        target_compile_options(raster_bench PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endif()
 
@@ -193,6 +241,63 @@ if(BUILD_TESTING)
     add_test(NAME quirewise_pdf_raster_test COMMAND quirewise_pdf_raster_test)
     set_tests_properties(quirewise_pdf_raster_test PROPERTIES
         ENVIRONMENT "QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_raster_migration_test
+        tests/pdf_raster_migration_test.c)
+    target_compile_features(quirewise_pdf_raster_migration_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_raster_migration_test PRIVATE
+        Quirewise::PdfRaster)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_raster_migration_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_raster_migration_test PRIVATE
+            -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_raster_migration_test
+        COMMAND quirewise_pdf_raster_migration_test)
+    set_tests_properties(quirewise_pdf_raster_migration_test PROPERTIES
+        ENVIRONMENT "QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf;QW_PDF_RASTER_TMP_DIR=${CMAKE_CURRENT_BINARY_DIR}")
+
+    if(NOT QUIREWISE_PDF_RASTER_BUILD_SHARED)
+        add_executable(quirewise_pdf_raster_cache_test
+            tests/pdf_raster_cache_test.c)
+        target_compile_features(quirewise_pdf_raster_cache_test PRIVATE
+            c_std_11)
+        target_include_directories(quirewise_pdf_raster_cache_test PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(quirewise_pdf_raster_cache_test PRIVATE
+            Quirewise::PdfRaster)
+        if(MSVC)
+            target_compile_options(quirewise_pdf_raster_cache_test PRIVATE /W4)
+        else()
+            target_compile_options(quirewise_pdf_raster_cache_test PRIVATE
+                -Wall -Wextra)
+        endif()
+        add_test(NAME quirewise_pdf_raster_cache_test
+            COMMAND quirewise_pdf_raster_cache_test)
+        set_tests_properties(quirewise_pdf_raster_cache_test PROPERTIES
+            ENVIRONMENT "QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+    endif()
+
+    add_executable(quirewise_pdf_raster_lifecycle_test
+        tests/pdf_raster_lifecycle_test.c)
+    target_compile_features(quirewise_pdf_raster_lifecycle_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_raster_lifecycle_test PRIVATE
+        Quirewise::PdfRaster)
+    if(WIN32)
+        target_link_libraries(quirewise_pdf_raster_lifecycle_test PRIVATE psapi)
+    endif()
+    if(MSVC)
+        target_compile_options(quirewise_pdf_raster_lifecycle_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_raster_lifecycle_test PRIVATE
+            -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_raster_lifecycle_test
+        COMMAND quirewise_pdf_raster_lifecycle_test)
+    set_tests_properties(quirewise_pdf_raster_lifecycle_test PROPERTIES
+        ENVIRONMENT "QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf"
+        TIMEOUT 300)
 
     add_executable(quirewise_pdf_raster_layers_test
         tests/pdf_raster_layers_test.c)
@@ -260,6 +365,77 @@ if(BUILD_TESTING)
         COMMAND quirewise_pdf_raster_region_test)
     set_tests_properties(quirewise_pdf_raster_region_test PROPERTIES
         ENVIRONMENT "QW_PDF_RASTER_TMP_DIR=${CMAKE_CURRENT_BINARY_DIR}")
+
+    add_executable(quirewise_pdf_coordinate_transform_test
+        tests/pdf_coordinate_transform_test.c)
+    target_compile_features(quirewise_pdf_coordinate_transform_test PRIVATE
+        c_std_11)
+    target_link_libraries(quirewise_pdf_coordinate_transform_test PRIVATE
+        Quirewise::PdfRaster)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_coordinate_transform_test
+            PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_coordinate_transform_test
+            PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_coordinate_transform_test
+        COMMAND quirewise_pdf_coordinate_transform_test)
+    set_tests_properties(quirewise_pdf_coordinate_transform_test PROPERTIES
+        ENVIRONMENT "QW_PDF_RASTER_TMP_DIR=${CMAKE_CURRENT_BINARY_DIR}")
+
+    add_executable(quirewise_pdf_raster_sample_test
+        tests/pdf_raster_sample_test.c)
+    target_compile_features(quirewise_pdf_raster_sample_test PRIVATE c_std_11)
+    target_include_directories(quirewise_pdf_raster_sample_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(quirewise_pdf_raster_sample_test PRIVATE
+        Quirewise::PdfRaster)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_raster_sample_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_raster_sample_test
+            PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_raster_sample_test
+        COMMAND quirewise_pdf_raster_sample_test)
+
+    add_executable(quirewise_pdf_raster_text_layout_test
+        tests/pdf_raster_text_layout_test.c)
+    target_compile_features(quirewise_pdf_raster_text_layout_test PRIVATE
+        c_std_11)
+    target_link_libraries(quirewise_pdf_raster_text_layout_test PRIVATE
+        Quirewise::PdfRaster)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_raster_text_layout_test
+            PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_raster_text_layout_test
+            PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_raster_text_layout_test
+        COMMAND quirewise_pdf_raster_text_layout_test)
+    set_tests_properties(quirewise_pdf_raster_text_layout_test PROPERTIES
+        ENVIRONMENT "QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    add_executable(quirewise_pdf_raster_image_band_test
+        tests/pdf_raster_image_band_test.c)
+    target_compile_features(quirewise_pdf_raster_image_band_test PRIVATE
+        c_std_11)
+    target_link_libraries(quirewise_pdf_raster_image_band_test PRIVATE
+        Quirewise::PdfRaster)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_raster_image_band_test
+            PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_raster_image_band_test PRIVATE
+            -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes
+            -Wmissing-prototypes)
+    endif()
+    add_test(NAME quirewise_pdf_raster_image_band_test
+        COMMAND quirewise_pdf_raster_image_band_test)
+    set_tests_properties(quirewise_pdf_raster_image_band_test PROPERTIES
+        ENVIRONMENT "QW_PDF_RASTER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf;QW_PDF_RASTER_TMP_DIR=${CMAKE_CURRENT_BINARY_DIR}")
     if(TARGET quirewise_native_consumer)
         add_test(NAME quirewise_native_consumer
             COMMAND quirewise_native_consumer)

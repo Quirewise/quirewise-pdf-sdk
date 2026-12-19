@@ -1,0 +1,89 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /CIDFontType2 /BaseFont /T12Search /CIDSystemInfo << /Registry (T12) /Ordering (T12) /Supplement 0 >> /DW 500 /W [1 [500] 2 [500] 3 [500] 4 [500] 5 [500] 6 [500] 7 [500] 8 [500] 9 [500] 10 [500] 11 [500] 12 [500] 13 [500] 14 [500] 15 [500] 16 [500] 17 [500] 18 [0] 19 [500] 20 [500] 21 [500] 22 [500] 23 [0] 24 [500]] /CIDToGIDMap /Identity >>
+endobj
+2 0 obj
+<< /Length 646  >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (T12) /Ordering (T12) /Supplement 0 >> def
+/CMapName /T12-UTF16 def
+/CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+24 beginbfchar
+<0001> <0048>
+<0002> <0065>
+<0003> <006C>
+<0004> <006F>
+<0005> <0020>
+<0006> <0057>
+<0007> <004F>
+<0008> <0052>
+<0009> <004C>
+<000A> <0044>
+<000B> <0068>
+<000C> <0079>
+<000D> <002D>
+<000E> <0070>
+<000F> <006E>
+<0010> <007A>
+<0011> <0072>
+<0012> <200B>
+<0013> <0077>
+<0014> <0069>
+<0015> <0064>
+<0016> <0074>
+<0017> <0301>
+<0018> <0078>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+
+endstream
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /T12Search /Encoding /Identity-H /DescendantFonts [1 0 R] /ToUnicode 2 0 R >>
+endobj
+4 0 obj
+<< /Length 299  >>
+stream
+BT
+/F1 12 Tf 1 0 0 1 10 100 Tm <00010002000300030004000500050006000700080009000A> Tj
+/F1 12 Tf 1 0 0 1 10 80 Tm <000B000C000D> Tj
+/F1 12 Tf 1 0 0 1 10 60 Tm <000E000B0002000F> Tj
+/F1 12 Tf 1 0 0 1 10 40 Tm <001000020011000400120013001400150016000B> Tj
+/F1 12 Tf 1 0 0 1 10 20 Tm <000200170018> Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 6 0 R /MediaBox [0 0 300 120]  /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Type /Pages /Kids [5 0 R] /Count 1 >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 6 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000398 00000 n 
+0000001096 00000 n 
+0000001230 00000 n 
+0000001581 00000 n 
+0000001708 00000 n 
+0000001765 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+1814
+%%EOF

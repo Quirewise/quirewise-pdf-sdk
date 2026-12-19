@@ -100,6 +100,7 @@ static void qw_pdf_view_destroy(QwPdfViewDoc *doc) {
     if (doc == NULL) {
         return;
     }
+    qw_pdf_view_font_config_clear(doc);
     qw_pdf_view_font_programs_clear(doc);
     if (doc->arena != NULL) {
         qw_pdf_close(doc->document);
@@ -163,6 +164,7 @@ static QwStatus qw_pdf_view_open_owned(uint8_t *bytes, size_t size,
     atomic_init(&doc->refcount, 1);
     atomic_init(&doc->allocated, 0u);
     qw_limits_init(&doc->limits);
+    doc->font_flags = QW_PDF_VIEW_FONT_DEFAULT;
     if (options != NULL) {
         doc->limits = options->limits;
         doc->repair_level = options->repair_level;
@@ -198,6 +200,196 @@ void qw_pdf_view_options_init(QwPdfViewOptions *options) {
     memset(options, 0, sizeof(*options));
     options->struct_size = sizeof(*options);
     qw_limits_init(&options->limits);
+}
+
+void qw_pdf_view_font_options_init(QwPdfViewFontOptions *options) {
+    if (options == NULL) {
+        return;
+    }
+    memset(options, 0, sizeof(*options));
+    options->struct_size = sizeof(*options);
+    options->flags = QW_PDF_VIEW_FONT_DEFAULT;
+}
+
+void qw_pdf_view_font_config_clear(QwPdfViewDoc *doc) {
+    size_t i;
+    if (doc == NULL) {
+        return;
+    }
+    for (i = 0u; i < doc->font_user_dir_count; ++i)
+        free(doc->font_user_dirs[i]);
+    free(doc->font_user_dirs);
+    for (i = 0u; i < doc->font_system_dir_count; ++i)
+        free(doc->font_system_dirs[i]);
+    free(doc->font_system_dirs);
+    doc->font_user_dirs = NULL;
+    doc->font_user_dir_count = 0u;
+    doc->font_system_dirs = NULL;
+    doc->font_system_dir_count = 0u;
+    doc->font_flags = QW_PDF_VIEW_FONT_DEFAULT;
+}
+
+static char **qw_pdf_view_copy_dirs(const char *const *dirs, size_t count) {
+    char **copy;
+    size_t i;
+    if (count == 0u)
+        return NULL;
+    if (dirs == NULL || count > 256u)
+        return NULL;
+    copy = (char **)calloc(count, sizeof(*copy));
+    if (copy == NULL)
+        return NULL;
+    for (i = 0u; i < count; ++i) {
+        if (dirs[i] == NULL || dirs[i][0] == '\0') {
+            while (i > 0u)
+                free(copy[--i]);
+            free(copy);
+            return NULL;
+        }
+        copy[i] = qw_pdf_view_strdup(dirs[i]);
+        if (copy[i] == NULL) {
+            while (i > 0u)
+                free(copy[--i]);
+            free(copy);
+            return NULL;
+        }
+    }
+    return copy;
+}
+
+QwStatus qw_pdf_view_set_font_options(QwPdfViewDoc *doc,
+                                      const QwPdfViewFontOptions *options,
+                                      QwError *error) {
+    char **user_dirs = NULL;
+    char **system_dirs = NULL;
+    size_t user_count = 0u;
+    size_t system_count = 0u;
+    uint32_t flags = QW_PDF_VIEW_FONT_DEFAULT;
+    size_t i;
+
+    if (doc == NULL) {
+        if (error != NULL)
+            qw_error_set(error, QW_STATUS_ERR_INVALID_ARGUMENT,
+                         "pdf/view/invalid_argument",
+                         "a document handle is required");
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    if (options != NULL) {
+        if (options->struct_size != sizeof(*options) ||
+            (options->flags & ~QW_PDF_VIEW_FONT_FLAGS_KNOWN) != 0u ||
+            options->reserved != 0u) {
+            if (error != NULL)
+                qw_error_set(error, QW_STATUS_ERR_INVALID_ARGUMENT,
+                             "pdf/view/invalid_argument",
+                             "invalid font options");
+            return QW_STATUS_ERR_INVALID_ARGUMENT;
+        }
+        flags = options->flags;
+        user_count = options->user_dir_count;
+        system_count = options->system_dir_count;
+        if (user_count != 0u) {
+            if (options->user_dirs == NULL) {
+                if (error != NULL)
+                    qw_error_set(error, QW_STATUS_ERR_INVALID_ARGUMENT,
+                                 "pdf/view/invalid_argument",
+                                 "user_dirs is required when user_dir_count > 0");
+                return QW_STATUS_ERR_INVALID_ARGUMENT;
+            }
+            user_dirs = qw_pdf_view_copy_dirs(options->user_dirs, user_count);
+            if (user_dirs == NULL) {
+                if (error != NULL)
+                    qw_error_set(error, QW_STATUS_ERR_OUT_OF_MEMORY,
+                                 "pdf/view/out_of_memory",
+                                 "cannot copy user font directories");
+                return QW_STATUS_ERR_OUT_OF_MEMORY;
+            }
+        }
+        if (system_count != 0u) {
+            if (options->system_dirs == NULL) {
+                for (i = 0u; i < user_count; ++i)
+                    free(user_dirs[i]);
+                free(user_dirs);
+                if (error != NULL)
+                    qw_error_set(error, QW_STATUS_ERR_INVALID_ARGUMENT,
+                                 "pdf/view/invalid_argument",
+                                 "system_dirs is required when system_dir_count > 0");
+                return QW_STATUS_ERR_INVALID_ARGUMENT;
+            }
+            system_dirs = qw_pdf_view_copy_dirs(options->system_dirs,
+                                                system_count);
+            if (system_dirs == NULL) {
+                for (i = 0u; i < user_count; ++i)
+                    free(user_dirs[i]);
+                free(user_dirs);
+                if (error != NULL)
+                    qw_error_set(error, QW_STATUS_ERR_OUT_OF_MEMORY,
+                                 "pdf/view/out_of_memory",
+                                 "cannot copy system font directories");
+                return QW_STATUS_ERR_OUT_OF_MEMORY;
+            }
+        }
+    }
+    qw_pdf_view_font_config_clear(doc);
+    doc->font_flags = flags;
+    doc->font_user_dirs = user_dirs;
+    doc->font_user_dir_count = user_count;
+    doc->font_system_dirs = system_dirs;
+    doc->font_system_dir_count = system_count;
+    if (doc->document != NULL)
+        qw_pdf_clear_font_cache(doc->document);
+    qw_error_clear(&doc->error);
+    if (error != NULL)
+        qw_error_clear(error);
+    return QW_STATUS_OK;
+}
+
+QwStatus qw_pdf_view_font_options(const QwPdfViewDoc *doc,
+                                  QwPdfViewFontOptions *out_options,
+                                  QwError *error) {
+    if (out_options == NULL || out_options->struct_size != sizeof(*out_options)) {
+        if (error != NULL)
+            qw_error_set(error, QW_STATUS_ERR_INVALID_ARGUMENT,
+                         "pdf/view/invalid_argument",
+                         "out_options must be initialised with its size");
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    if (doc == NULL) {
+        if (error != NULL)
+            qw_error_set(error, QW_STATUS_ERR_INVALID_ARGUMENT,
+                         "pdf/view/invalid_argument",
+                         "a document handle is required");
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    memset(out_options, 0, sizeof(*out_options));
+    out_options->struct_size = sizeof(*out_options);
+    out_options->flags = doc->font_flags;
+    out_options->user_dir_count = doc->font_user_dir_count;
+    out_options->user_dirs =
+        doc->font_user_dir_count != 0u ? (const char *const *)doc->font_user_dirs
+                                       : NULL;
+    out_options->system_dir_count = doc->font_system_dir_count;
+    out_options->system_dirs =
+        doc->font_system_dir_count != 0u
+            ? (const char *const *)doc->font_system_dirs
+            : NULL;
+    if (error != NULL)
+        qw_error_clear(error);
+    return QW_STATUS_OK;
+}
+
+QwStatus qw_pdf_view_refresh_fonts(QwPdfViewDoc *doc, QwError *error) {
+    if (doc == NULL) {
+        if (error != NULL)
+            qw_error_set(error, QW_STATUS_ERR_INVALID_ARGUMENT,
+                         "pdf/view/invalid_argument",
+                         "a document handle is required");
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    if (doc->document != NULL)
+        qw_pdf_clear_font_cache(doc->document);
+    if (error != NULL)
+        qw_error_clear(error);
+    return QW_STATUS_OK;
 }
 
 QwStatus qw_pdf_view_open_memory(const void *data, size_t size,

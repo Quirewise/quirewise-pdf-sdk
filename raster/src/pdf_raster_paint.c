@@ -90,72 +90,116 @@ void qw_raster_axial(RasterCtx *ctx, const QwPdfRenderOp *op,
     (void)i;
 }
 
-void qw_raster_stroke(RasterCtx *ctx, const QwPdfRenderOp *op) {
-    double scale_x;
-    double half_width;
-    double min_x, max_x, min_y, max_y;
+/* Trace the left side of a subpath, then the left side in reverse.
+ * Only the outside of a turn needs a circular arc. */
+static void qw_stroke_side(RasterCtx *ctx, const RasterPoint *p, size_t count,
+                           int reverse, double radius, double steps_per_rad) {
+    const double pi = 3.141592653589793;
+    double nx = 0.0, ny = 0.0, prev_len = 0.0;
+    int started = 0;
     size_t i;
-
-    if (ctx->path_count < 2u) {
-        return;
-    }
-    scale_x = sqrt(fabs(op->ctm.a * op->ctm.d - op->ctm.b * op->ctm.c));
-    half_width = 0.5 * ctx->line_width * ctx->scale * scale_x;
-    if (half_width < 0.5) {
-        half_width = 0.5;
-    }
-    for (i = 0u; i + 1u < ctx->path_count; ++i) {
-        double ax, ay, bx, by;
-        double dx, dy;
-        double length2;
-        int left, right, top, bottom;
-        int x, y;
-
-        if (ctx->path[i + 1u].move) continue;
-        qw_raster_point(ctx, &op->ctm, ctx->path[i].x, ctx->path[i].y, &ax,
-                        &ay);
-        qw_raster_point(ctx, &op->ctm, ctx->path[i + 1u].x,
-                        ctx->path[i + 1u].y, &bx, &by);
-        dx = bx - ax;
-        dy = by - ay;
-        length2 = dx * dx + dy * dy;
-        min_x = fmin(ax, bx) - half_width - 1.0;
-        max_x = fmax(ax, bx) + half_width + 1.0;
-        min_y = fmin(ay, by) - half_width - 1.0;
-        max_y = fmax(ay, by) + half_width + 1.0;
-        left = (int)floor(min_x);
-        right = (int)ceil(max_x);
-        top = (int)floor(min_y);
-        bottom = (int)ceil(max_y);
-        if (left < 0) left = 0;
-        if (top < 0) top = 0;
-        if (right > ctx->width) right = ctx->width;
-        if (bottom > ctx->height) bottom = ctx->height;
-        for (y = top; y < bottom; ++y) {
-            if (qw_raster_cancelled(ctx)) break;
-            for (x = left; x < right; ++x) {
-                double px = x + 0.5;
-                double py = y + 0.5;
-                double t = 0.0;
-                double cx;
-                double cy;
-                double distance;
-                if (length2 > 0.0) {
-                    t = ((px - ax) * dx + (py - ay) * dy) / length2;
-                    if (t < 0.0) t = 0.0;
-                    if (t > 1.0) t = 1.0;
-                }
-                cx = ax + t * dx;
-                cy = ay + t * dy;
-                distance = sqrt((px - cx) * (px - cx) +
-                                (py - cy) * (py - cy));
-                if (distance <= half_width) {
-                    qw_raster_blend(ctx, x, y, ctx->stroke,
-                                    (int)(255.0 * ctx->stroke_alpha));
+    for (i = 1; i <= count; ++i) {
+        RasterPoint a = p[reverse ? count - i : i - 1u];
+        double next_x, next_y, len = 0.0;
+        if (i == count) {
+            if (!started) return;
+            next_x = -nx;
+            next_y = -ny;
+        } else {
+            RasterPoint b = p[reverse ? count - i - 1u : i];
+            double dx = b.x - a.x, dy = b.y - a.y;
+            len = hypot(dx, dy);
+            if (!(len > 0.0)) continue;
+            next_x = -dy / len;
+            next_y = dx / len;
+        }
+        if (started) {
+            double dot = nx * next_x + ny * next_y;
+            double cross = nx * next_y - ny * next_x;
+            /* Trim overlapping inside edges to their intersection when it
+             * lies on both finite segments. This avoids tiny winding loops
+             * (and extra scan events) at every vertex of a smooth curve. */
+            if (dot > -0.99 && cross >= 0 &&
+                radius * cross <= 0.5 * fmin(len, prev_len) * (1.0 + dot)) {
+                double factor = radius / (1.0 + dot);
+                qw_raster_push(ctx, a.x + (nx + next_x) * factor,
+                               a.y + (ny + next_y) * factor);
+                nx = next_x;
+                ny = next_y;
+                prev_len = len;
+                continue;
+            }
+            qw_raster_push(ctx, a.x + radius * nx, a.y + radius * ny);
+            if (cross > 0.0) {
+                qw_raster_push(ctx, a.x, a.y);
+            } else if (dot < 1.0) {
+                double turn = dot <= -1.0 ? pi : acos(dot);
+                int n = (int)ceil(turn * steps_per_rad);
+                if (n > 1) {
+                    double sn = sin(turn / n), cs = cos(turn / n);
+                    double rx = nx, ry = ny;
+                    for (int j = 1; j < n; ++j) {
+                        double tmp = rx * cs + ry * sn;
+                        ry = ry * cs - rx * sn;
+                        rx = tmp;
+                        qw_raster_push(ctx, a.x + radius * rx,
+                                       a.y + radius * ry);
+                    }
                 }
             }
         }
+        qw_raster_push(ctx, a.x + radius * next_x, a.y + radius * next_y);
+        nx = next_x;
+        ny = next_y;
+        prev_len = len;
+        started = 1;
     }
+}
+
+void qw_raster_stroke(RasterCtx *ctx, const QwPdfRenderOp *op) {
+    RasterPoint *path = ctx->path;
+    size_t count = ctx->path_count, capacity = ctx->path_capacity;
+    size_t start = ctx->subpath_start, i, j;
+    QwPdfRenderOp stroke = *op;
+    double radius = 0.5 * fabs(ctx->line_width);
+    double scale = ctx->scale * hypot(hypot(op->ctm.a, op->ctm.b),
+                                      hypot(op->ctm.c, op->ctm.d));
+    double steps;
+    RasterPoint *device = NULL;
+    if (count < 2u) return;
+    if (radius == 0.0) {
+        /* Zero width alone denotes a one-device-pixel hairline. */
+        radius = 0.5;
+        scale = 1.0;
+        stroke.ctm = (QwPdfRenderMatrix){1.0 / ctx->scale, 0, 0,
+                                        -1.0 / ctx->scale, ctx->x0, ctx->y1};
+        device = (RasterPoint *)malloc(count * sizeof(*device));
+        if (!device) { ctx->oom = 1; return; }
+        for (i = 0; i < count; ++i) {
+            qw_raster_point(ctx, &op->ctm, path[i].x, path[i].y,
+                            &device[i].x, &device[i].y);
+        }
+    }
+    steps = fmin(40.0, fmax(1.5, sqrt(radius * scale * 4.0)));
+    ctx->path = NULL;
+    ctx->path_count = ctx->path_capacity = 0;
+    for (i = 0; i < count && !ctx->oom && !qw_raster_cancelled(ctx); i = j) {
+        const RasterPoint *p = (device ? device : path) + i;
+        j = i + 1u;
+        while (j < count && !path[j].move) ++j;
+        ctx->subpath_start = ctx->path_count;
+        qw_stroke_side(ctx, p, j - i, 0, radius, steps);
+        qw_stroke_side(ctx, p, j - i, 1, radius, steps);
+    }
+    if (!ctx->oom && !ctx->cancelled)
+        qw_raster_paint(ctx, &stroke, QW_PDF_FILL_RULE_NONZERO, ctx->stroke,
+                        ctx->stroke_alpha, 0);
+    free(device);
+    free(ctx->path);
+    ctx->path = path;
+    ctx->path_count = count;
+    ctx->path_capacity = capacity;
+    ctx->subpath_start = start;
 }
 
 void qw_raster_radial(RasterCtx *ctx, const QwPdfRenderOp *op,

@@ -1,6 +1,7 @@
 /* Text glyph outline construction: CFF, TrueType and Type 1 programs are
  * flattened into the rasteriser's current path. */
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -15,15 +16,26 @@ static void qw_raster_text_point(RasterCtx *ctx, const QwPdfRenderMatrix *tm,
                    tm->b * gx + tm->d * gy + tm->f);
 }
 
-static void qw_raster_text_quad(RasterCtx *ctx, const QwPdfRenderMatrix *tm,
+static void qw_raster_text_quad(RasterCtx *ctx, const QwPdfRenderOp *op,
                                 double scale, double origin_x, double cx,
                                 double cy, double ex, double ey,
                                 double *last_x, double *last_y) {
+    const QwPdfRenderMatrix *tm = &op->data.text.matrix;
     double sx = *last_x;
     double sy = *last_y;
+    /* A quadratic's maximum deviation from its chord is |P0-2P1+P2|/4.
+     * Uniform subdivision by n reduces that error by n squared. */
+    double dx = (sx - 2.0 * cx + ex) * scale;
+    double dy = (sy - 2.0 * cy + ey) * scale;
+    double tx = tm->a * dx + tm->c * dy;
+    double ty = tm->b * dx + tm->d * dy;
+    const QwPdfRenderMatrix *m = &op->ctm;
+    double error = 0.25 * ctx->scale * hypot(m->a * tx + m->c * ty,
+                                            m->b * tx + m->d * ty);
+    int steps = (int)fmin(256.0, fmax(1.0, ceil(sqrt(error * 64.0))));
     int step;
-    for (step = 1; step <= 8; ++step) {
-        double u = (double)step / 8.0;
+    for (step = 1; step <= steps; ++step) {
+        double u = (double)step / steps;
         double v = 1.0 - u;
         double x = v * v * sx + 2.0 * v * u * cx + u * u * ex;
         double y = v * v * sy + 2.0 * v * u * cy + u * u * ey;
@@ -35,8 +47,9 @@ static void qw_raster_text_quad(RasterCtx *ctx, const QwPdfRenderMatrix *tm,
 
 static void qw_raster_text_contour(RasterCtx *ctx,
                                    const QwPdfGlyphOutline *outline,
-                                   const QwPdfRenderMatrix *tm, double scale,
+                                   const QwPdfRenderOp *op, double scale,
                                    double origin_x, size_t first, size_t last) {
+    const QwPdfRenderMatrix *tm = &op->data.text.matrix;
     size_t start = first, end = last + 1u, i;
     int pending = 0;
     double px = 0.0, py = 0.0;
@@ -66,7 +79,7 @@ static void qw_raster_text_contour(RasterCtx *ctx,
         double y = outline->y[i];
         if (outline->on_curve[i]) {
             if (pending) {
-                qw_raster_text_quad(ctx, tm, scale, origin_x, px, py, x, y,
+                qw_raster_text_quad(ctx, op, scale, origin_x, px, py, x, y,
                                     &lx, &ly);
                 pending = 0;
             } else {
@@ -78,7 +91,7 @@ static void qw_raster_text_contour(RasterCtx *ctx,
             if (pending) {
                 double mx = 0.5 * (px + x);
                 double my = 0.5 * (py + y);
-                qw_raster_text_quad(ctx, tm, scale, origin_x, px, py, mx, my,
+                qw_raster_text_quad(ctx, op, scale, origin_x, px, py, mx, my,
                                     &lx, &ly);
             }
             pending = 1;
@@ -87,7 +100,7 @@ static void qw_raster_text_contour(RasterCtx *ctx,
         }
     }
     if (pending) {
-        qw_raster_text_quad(ctx, tm, scale, origin_x, px, py, sx, sy, &lx,
+        qw_raster_text_quad(ctx, op, scale, origin_x, px, py, sx, sy, &lx,
                             &ly);
     }
 }
@@ -135,7 +148,7 @@ static void qw_raster_glyph_type1(RasterCtx *ctx, const QwPdfRenderOp *op,
 }
 #endif
 
-QW_PDF_RASTER_LOCAL void qw_raster_glyph_path(
+QW_PDF_RASTER_LOCAL void qw_raster_build_glyph(
     RasterCtx *ctx, const QwPdfRenderOp *op, const QwPdfRenderFontEntry *font,
     const QwPdfRenderGlyph *glyph, double origin_x, double size,
     int paint_stroke) {
@@ -188,8 +201,8 @@ QW_PDF_RASTER_LOCAL void qw_raster_glyph_path(
             for (contour = 0u; contour < outline.contour_count; ++contour) {
                 size_t last = outline.contour_end[contour];
                 if (last >= outline.count) break;
-                qw_raster_text_contour(ctx, &outline, &op->data.text.matrix,
-                                       scale, origin_x, first, last);
+                qw_raster_text_contour(ctx, &outline, op, scale, origin_x,
+                                       first, last);
                 if (paint_stroke) qw_raster_close_glyph_contour(ctx);
                 first = last + 1u;
             }

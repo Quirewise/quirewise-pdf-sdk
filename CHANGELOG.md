@@ -1,12 +1,143 @@
 # Changelog
 
+## 0.65.0 - 2026-12-17
+
+### 破坏性变更：共享库 C ABI 3（qwv）
+
+- `QWV_ABI_VERSION` 2 → **3**；`qwv_abi_version()` 返回 3，新增
+  `qwv_version_string()`、`qwv_abi_check()`、`qwv_status_name()` 与统一
+  `qwv_capabilities()`。版本识别入口独立于所有结构，调用方必须在读取/填写
+  任何结构前先检查 ABI 版本；返回 2 的旧库必须被明确拒绝，不探测符号、不
+  自动降级。完整约定见 `docs/ABI-3.md` 与 `docs/MIGRATION-ABI-3.md`。
+- 所有带布局门的结构以 `struct_size`、`abi_version`、`reserved` 开头；库在
+  读取或写入任何其它字段前校验。旧 ABI 2 结构返回
+  `QWV_STATUS_ERR_STRUCT_SIZE`（-16）或 `QWV_STATUS_ERR_ABI_MISMATCH`（-15）。
+- **删除的 ABI 2 入口**：`qwv_open_file` / `qwv_open_file_with_repair`
+  （→ `qwv_open_document` + `QwvOpenOptions`）；`qwv_page_info` /
+  `qwv_page_info_ex`（→ `qwv_page_geometry`）；`qwv_page_text` /
+  `qwv_page_text_free` / `QwvTextRun`（→ 文本快照）；`qwv_raster_page`、
+  `qwv_raster_page_for_purpose`、`qwv_raster_page_ex`、`qwv_raster_page_report`、
+  `qwv_raster_page_cancellable`、`qwv_raster_purpose_mask`、
+  `qwv_raster_abi_version`、`qwv_raster_diagnostic_coverage`、`qwv_free_pixels`、
+  `qwv_raster_report_free`、`qwv_cancel_capabilities`（→ 统一 `qwv_raster` /
+  `qwv_capabilities` / `qwv_raster_free`）。无兼容层。
+- **文档级字体配置**：`QwvFontOptions` + `qwv_set_font_options()` /
+  `qwv_font_options()` / `qwv_refresh_fonts()`；默认离线确定性（系统目录
+  关闭），显式用户/系统目录、确定性模式与两文档句柄隔离；`qwv_font_diagnostics`
+  返回字体来源/替换/缺字诊断（稳定 `pdf/font/*`、`pdf/select/*` token）。
+- **文本快照与交互**：`qwv_text_snapshot_open/close/info`、行/簇/图像/诊断、
+  UTF-8↔UTF-16 转换、搜索、命中、逻辑/规范化/点选、选择复制、user/display/
+  device 映射；支持阅读顺序模式（多栏、竖排、RTL、结构树、表格/公式）。
+- **页分析**：`qwv_page_analysis` 暴露页类、隐藏文字/OCR/扫描、重复层、结构
+  与可见性字节统计；`qwv_text_*` 快照提供隐藏/扫描/图像标志。
+- **权限与取消**：PRINT 光栅要求有效打印权限为 ALLOWED 或
+  REDUCED_QUALITY；DENIED/UNKNOWN 以 `ERR_SECURITY` 失败关闭。预取消仍优先
+  于权限/预算/页工作；取消不使句柄失效。统一 `qwv_raster` 支持区域、预算、
+  截断与 operation_id。
+- **ABI/版本**：view ABI 33 → **34**（字体策略、字体诊断、页分析）；
+  `pdf_font_render` bridge ABI 1 → **2**（`QwPdfFontRenderOptions`、
+  `qw_pdf_font_renderer_create_ex`、诊断快照）；PDF 包 0.17.0 → **0.18.0**。
+- **导出**：Windows `native/quirewise_view.def` 与 Linux
+  `native/quirewise_view.map` 只导出 `qwv_*` 公共符号；符号清单由
+  `native/tools/verify_abi.py` 与头文件比对。
+- **共享组件导出控制**：`QUIREWISE_BUILD_SHARED=ON` 的 PDF 库与
+  view/render/raster 共享库改用由公开头派生的导出清单（Windows `.def`、
+  Linux version script）：PDF 142、view 153、render 5、raster 8 个公共符号；
+  内部 `t13_*`、`qwpl_*` 等前缀不再自动导出。
+- **修复（跨平台）**：文本搜索规范化的范围表计数曾把元素数当区间数，导致
+  Linux 上越界读取并误判可忽略/空白字符；改为区间数后 Windows 与 Linux 的
+  源文本、规范化文本、搜索与选择结果一致，文本交互与阅读顺序回归保持通过。
+- **Dart 绑定（0.65.0，破坏性）**：`quirewise_pdf` 按 ABI 3 重做 FFI 与公开 API
+  （同步值对象模型、86 个符号急切绑定、23 个结构尺寸门、UTF-8/UTF-16 簇区间
+  换算、文本快照/选择/搜索/命中/映射、阅读顺序、字体策略与诊断、统一光栅、
+  取消与页分析）；ABI 2 的 `DocumentSource`、旧符号探测与旧库自动降级路径删除，
+  遇到 ABI 2 库在 `qwv_abi_version()` 处明确拒绝；新增独立阅读器示例
+  `examples/dart_reader/`（报告真实库路径/SHA-256，0°/90° 标注图与验收测试）。
+  迁移步骤见 `bindings/dart/MIGRATION-0.65.md`；CI 的 Dart 步骤改为真库测试与
+  ABI 2 错库拒绝；旧版 0.64 迁移文档与示例随旧 API 一并移除。
+
+### 阅读顺序快照模式（新增，默认行为不变）
+
+- `pdf_view_semantic.h` 新增快照创建标志
+  `QW_PDF_VIEW_TEXT_SNAPSHOT_FLAG_READING_ORDER`（位 2；位 1 仍为未知标志被
+  拒绝）。使用该标志创建快照时，视图读取 PDF 阅读顺序模块，按逻辑阅读顺序
+  重建行视图、逻辑源文本、规范化文本、命中光标、选择、复制与搜索：多栏页按
+  栏/带顺序、带有效结构树时按结构顺序、竖排按右起列序、RTL 按逻辑顺序；
+  表格单元格与竖排列成为独立行；仅几何公式行不贡献字符也不贡献换行。默认
+  快照（标志 0 或仅跳字形图标志）仍保持原有视觉行顺序与全部既有语义。
+- 新增查询 `qw_pdf_view_text_reading_order_mode()` 与
+  `qw_pdf_view_text_reading_order_flags()`（返回阅读顺序页标志：结构已核验/
+  冲突、栏、跨栏元素、表格/公式、歧义、跨页续段、重排等）；非阅读顺序模式
+  下分别为 0/0。
+- `qw_pdf_view_text_cluster_line()`、`qw_pdf_view_text_line_cluster()` 与
+  `QwPdfViewTextHit.line` 在阅读顺序模式下指向阅读顺序行视图，默认模式不变。
+- 新增测试 `quirewise_pdf_view_reading_order_test`：覆盖跨栏、竖排、RTL、
+  结构树、标签冲突、公式/表格、跨页续段、歧义栏与默认模式回归。快照 ABI
+  版本与交互 ABI 版本保持 1（新增标志与两个查询为向后兼容扩展）。
+
+### 文本布局集成（新增能力）
+
+本段把统一文本布局接入显示列表与光栅器，并接入通用设备采样。
+
+- **公开 ABI**：render 22 → 23、显示列表 21 → 22、raster 3 → 4，均为加性
+  追加（旧字段偏移、旧 op 编号与旧 `qwv_*` 符号不变）；view ABI 33 不变，
+  新增 `quirewise/pdf_view/pdf_view_layout.h`（`qw_pdf_view_page_layout`、
+  `_free`、`_snapshot`、`_glyph`）。
+- **显示列表**：`QwPdfDisplayList` 追加 `layout`、`layout_glyphs`、
+  `layout_glyph_count`；`QwPdfRenderTextEntry` 追加
+  `layout_glyph_offset/count/flags/reserved`；新增
+  `QwPdfRenderLayoutGlyph`（布局字形矩阵、簇、源字节区间、可见性、
+  `advance_1000`）。TEXT op 按布局发射并带
+  `QW_PDF_RENDER_TEXT_FLAG_LAYOUT`；布局文本不再填充旧字体/字形表，
+  `font_index == UINT32_MAX`，`glyph_count` 为布局字形数。旧 Type 3 与
+  注释外观文本仍走旧路径。
+- **页面变换**：页面 `/Rotate`、`/UserUnit` 与字形/Form 矩阵按
+  `page_ctm ∘ glyph_matrix` 复合；Form/XObject 作用域按名称匹配布局 scope。
+- **竖排回退**：页面布局先构建基础布局；竖排、多源或非一一映射的基础布局
+  不进入复杂文本细化，细化层报告不支持或给出被拒绝的结果时，返回基础快照
+  （`writing_mode`/`direction`/`quad`/位置保持原值，无部分细化结果，错误保持
+  清零），并在 `report` 追加稳定警告
+  `pdf/layout_extract/complex_fallback`。水平页保持原细化行为。
+- **字体回退**：标准 14 等无内嵌字体经内置确定性回退绘出；光栅诊断新增
+  `text_clusters_*`、`text_glyphs_*`、`text_missing_*` 与
+  `QW_PDF_RASTER_DIAG_FLAG_TEXT_LAYOUT`，区分替代成功、缺字、不可映射、
+  不可见、真空白、语义簇与未知可见性。
+- **分带入口**：`QwPdfRasterOptions` 追加 `has_device_rect` +
+  `device_{x0,y0,x1,y1}`；设备对齐分带在旋转与小数缩放下与整页渲染对应
+  裁剪逐字节一致（路径、文字、图像与蒙版统一扣除设备分带原点）。旧
+  `has_viewport` 仍保留 `ceil()` 契约（不改变旧行为）。
+- **通用采样**：raster 新增内部通用设备采样入口 `pdf_sample.{h,c}`，锁定
+  目标像素中心 `(x+0.5, y+0.5)`、源像素 `[i,i+1)` 且行 0 为顶行、直通
+  Alpha 在预乘空间过滤。通用 RGB/RGBA/灰度图像走 AREA + 透明外部；蒙版、
+  CMYK、二值及解码数组保留既有采样路径。BILINEAR 仅为显式模式，不替换
+  通用路径。
+- **测试**：新增坐标变换（含分带用例）、文本布局/诊断、通用采样与图像分带
+  回归测试；更新 font/type1 测试为布局语义与诊断断言；render 显示列表
+  golden 仅版本号与布局文本行变化。
+
+### 字形缓存、生命周期与扫描性能（新增能力，默认行为不变）
+
+- **文档隔离的字形缓存**：`pdf_glyph_cache` 以文档 token 为键区分字形缓存，
+  完整键含字体身份、GID、变换/亚像素相位与字体策略；轮廓与蒙版分别缓存并
+  统计重复解析与命中；缓存有预算上限，预算淘汰不影响像素结果。缓存状态
+  不跨文档、不跨重新打开（reopen）复用。
+- **线程与释放**：线程退出时通过 Windows FLS / POSIX pthread key 释放
+  TLS 字形缓存；`qwv` 的 close/unlock/字体选项变更/刷新字体会立即释放
+  对应缓存，避免关闭后悬挂或跨句柄泄漏。
+- **密集扫描优化**：光栅扫描按路径排序合并，去除冗余状态切换；描边密集页
+  的 4× 回退已消除，扫描结果与优化前逐字节一致（像素与文本 FNV 不变）。
+- **测试**：新增 `qwv_lifecycle_test`（reopen、解锁、预算截断、取消、并发
+  与线程退出），以及 `quirewise_pdf_raster_cache_test`、
+  `quirewise_pdf_raster_lifecycle_test` 与 `raster_bench` 性能工具；
+  SDK CTest 112 → 114，native 测试 4 → 5。
+
 ## 0.64.0 - 2026-12-16
 
 本版本把 U01–U09、F 职责拆分/H 缺字诊断与 C 泄漏修复带入发行线，并包含
 **Dart 源级破坏性变更**。
 C ABI 保持（`qwv` ABI 2、view 33 / render 22 / raster 3），旧 `qwv_*` 符号签名
-与调用约定不变；破坏性变更集中在 Dart 公开 API。完整迁移步骤、前后对照与可运行
-示例见 `bindings/dart/MIGRATION-0.64.md` 与 `bindings/dart/example/migration_064.dart`。
+与调用约定不变；破坏性变更集中在 Dart 公开 API。0.64 的迁移文档与示例已在
+0.65 中随旧 ABI 2 绑定一并移除；当前迁移步骤见 `bindings/dart/MIGRATION-0.65.md`。
 
 ### 破坏性变更与迁移（Dart，0.63 → 0.64）
 
@@ -95,7 +226,7 @@ C ABI 保持（`qwv` ABI 2、view 33 / render 22 / raster 3），旧 `qwv_*` 符
   200×100，像素数相应增加），`/UserUnit == 1` 的页面像素不变。这属于尺寸
   计算修复，但旧调用方可观察到输出宽高变化：需要保持旧尺寸的调用方应自行
   换算，或按显示尺寸更新缓存/布局预期。维护者需确认是否接受该行为变化
-  （迁移提示见 `bindings/dart/MIGRATION-0.64.md`）。
+  （0.65 起另见 `bindings/dart/MIGRATION-0.65.md` 的 ABI 3 迁移说明）。
 - Dart 区域与用途：`RasterRequest` 增加显示空间 `x/y/width/height`、
   `maxPixels`、`allowTruncated`、`purpose`（`RasterPurpose`）；输出框优先于
   `scale`；`rasterize(..., operation:)` 映射 `operation_id`。旧库缺统一

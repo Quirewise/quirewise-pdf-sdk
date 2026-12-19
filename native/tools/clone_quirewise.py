@@ -4,6 +4,7 @@
 Reads native/sources.lock.json and fetches each repo at its exact commit.
 Used by CI; also handy locally. ASCII-only messages (Windows PowerShell 5.1 safe).
 """
+import argparse
 import json
 import os
 import shutil
@@ -33,13 +34,17 @@ def _head_sha(path):
 
 
 def main():
-    with open(LOCK, "r", encoding="utf-8") as fh:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--lock", default=LOCK)
+    parser.add_argument("--dst", default=DST)
+    opts = parser.parse_args()
+    with open(opts.lock, "r", encoding="utf-8") as fh:
         lock = json.load(fh)
-    os.makedirs(DST, exist_ok=True)
+    os.makedirs(opts.dst, exist_ok=True)
     for repo in lock["repos"]:
         name = repo["name"]
         sha = repo["commit"]
-        path = os.path.join(DST, name)
+        path = os.path.join(opts.dst, name)
         if os.path.isdir(path):
             if _head_sha(path) == sha:
                 print("skip  " + name)
@@ -54,7 +59,12 @@ def main():
         run(["git", "-C", path, "remote", "add", "origin", url])
         run(["git", "-C", path, "fetch", "--depth", "1", "origin", sha])
         run(["git", "-C", path, "checkout", "-q", "FETCH_HEAD"])
-    print("ok: " + DST)
+        actual = _head_sha(path)
+        if actual != sha:
+            print("checkout mismatch for %s: expected %s, found %s" %
+                  (name, sha, actual or "no git HEAD"))
+            return 2
+    print("ok: " + opts.dst)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,7 @@
+LIBRARY quirewise_pdf_render
+EXPORTS
+    qw_pdf_display_list_free
+    qw_pdf_render_abi_version
+    qw_pdf_render_page
+    qw_pdf_render_page_for_purpose
+    qw_pdf_render_page_op

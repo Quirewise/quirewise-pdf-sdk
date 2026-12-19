@@ -318,6 +318,57 @@ void qw_pdf_emit_bbox_clip(QwPdfInterpreter *interpreter,
     interpreter->pending_clip = 0;
 }
 
+void qw_pdf_layout_push_unknown(QwPdfInterpreter *interpreter) {
+    if (interpreter->layout_scope_depth > 0u &&
+        interpreter->layout_scope_depth < 16u) {
+        interpreter->layout_scopes[interpreter->layout_scope_depth++] =
+            QW_PDF_LAYOUT_NO_SCOPE;
+    }
+}
+
+void qw_pdf_layout_pop_scope(QwPdfInterpreter *interpreter) {
+    if (interpreter->layout_scope_depth > 0u)
+        --interpreter->layout_scope_depth;
+}
+
+/* Matches the layout Form scope created for this execution of `form`: same
+ * parent scope and resource name, not yet consumed by an earlier execution.
+ * layout does not model annotation appearances, patterns or soft-mask streams,
+ * so those scopes push QW_PDF_LAYOUT_NO_SCOPE and keep the legacy text path. */
+static uint32_t qw_pdf_layout_form_scope(QwPdfInterpreter *interpreter,
+                                         const QwPdfViewForm *form) {
+    uint32_t parent;
+    uint32_t count;
+    uint32_t i;
+    if (interpreter->layout_snapshot == NULL ||
+        interpreter->layout_scope_depth == 0u || form == NULL)
+        return QW_PDF_LAYOUT_NO_SCOPE;
+    parent = interpreter->layout_scopes[interpreter->layout_scope_depth - 1u];
+    if (parent == QW_PDF_LAYOUT_NO_SCOPE)
+        return QW_PDF_LAYOUT_NO_SCOPE;
+    count = interpreter->layout_info.scope_count;
+    for (i = 0u; i < count; ++i) {
+        const QwPdfLayoutScope *scope =
+            qw_pdf_layout_scope(interpreter->layout_snapshot, i);
+        const char *name;
+        if (scope == NULL ||
+            scope->kind != QW_PDF_LAYOUT_SCOPE_FORM_XOBJECT ||
+            scope->parent != parent)
+            continue;
+        if (interpreter->layout_scope_used != NULL &&
+            interpreter->layout_scope_used[i])
+            continue;
+        name = qw_pdf_layout_scope_name(interpreter->layout_snapshot, i, NULL);
+        if (name == NULL || form->name == NULL ||
+            strcmp(name, form->name) != 0)
+            continue;
+        if (interpreter->layout_scope_used != NULL)
+            interpreter->layout_scope_used[i] = 1u;
+        return i;
+    }
+    return QW_PDF_LAYOUT_NO_SCOPE;
+}
+
 static void qw_pdf_emit_form(QwPdfInterpreter *interpreter,
                              const char *name) {
     size_t i;
@@ -365,6 +416,15 @@ static void qw_pdf_emit_form(QwPdfInterpreter *interpreter,
                 interpreter->scopes[interpreter->scope_depth++] = child;
                 pushed = 1;
             }
+            if (interpreter->layout_scope_depth < 16u) {
+                /* Evaluate the match before advancing the depth: the helper
+                 * reads the current scope stack, so the post-increment must
+                 * not be sequenced ahead of the call. */
+                uint32_t form_scope =
+                    qw_pdf_layout_form_scope(interpreter, form);
+                interpreter->layout_scopes[interpreter->layout_scope_depth++] =
+                    form_scope;
+            }
             qw_pdf_emit_bbox_clip(interpreter, &form->bbox);
             if (form->has_group) {
                 QwPdfRenderOp *group = qw_pdf_emit(
@@ -383,6 +443,7 @@ static void qw_pdf_emit_form(QwPdfInterpreter *interpreter,
                 --interpreter->scope_depth;
                 qw_pdf_view_scope_free(child);
             }
+            qw_pdf_layout_pop_scope(interpreter);
         }
         --interpreter->form_depth;
         interpreter->state = interpreter->stack[--interpreter->depth];
@@ -704,9 +765,11 @@ void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
                                         soft_mask.scope;
                                     pushed = 1;
                                 }
+                                qw_pdf_layout_push_unknown(interpreter);
                                 qw_pdf_interpret_stream(
                                     interpreter, soft_mask.content,
                                     soft_mask.size);
+                                qw_pdf_layout_pop_scope(interpreter);
                                 if (soft_mask.scope != NULL) {
                                     if (pushed) {
                                         --interpreter->scope_depth;
@@ -1048,6 +1111,8 @@ static QwStatus qw_pdf_render_page_impl(QwPdfViewDoc *doc, size_t index,
     QwPdfViewPageForms forms;
     QwPdfViewPageInlineImages inlines;
     QwPdfViewScope *page_scope = NULL;
+    QwPdfViewLayout *layout = NULL;
+    QwError layout_error;
     QwStatus status;
 
     if (doc == NULL || out_list == NULL) {
@@ -1139,6 +1204,34 @@ static QwStatus qw_pdf_render_page_impl(QwPdfViewDoc *doc, size_t index,
     interpreter.inlines = &inlines;
     interpreter.scopes[0] = page_scope;
     interpreter.scope_depth = 1u;
+    memset(&layout_error, 0, sizeof(layout_error));
+    if (qw_pdf_view_page_layout(doc, index, &layout, &layout_error) ==
+        QW_STATUS_OK) {
+        interpreter.layout = layout;
+        interpreter.layout_snapshot = qw_pdf_view_layout_snapshot(layout);
+        if (interpreter.layout_snapshot != NULL) {
+            memset(&interpreter.layout_info, 0, sizeof(interpreter.layout_info));
+            interpreter.layout_info.struct_size =
+                sizeof(interpreter.layout_info);
+            if (qw_pdf_layout_snapshot_info(interpreter.layout_snapshot,
+                                            &interpreter.layout_info) !=
+                    QW_STATUS_OK ||
+                interpreter.layout_info.scope_count == 0u) {
+                interpreter.layout_snapshot = NULL;
+            } else {
+                interpreter.layout_scopes[0] = 0u;
+                interpreter.layout_scope_depth = 1u;
+                if (interpreter.layout_info.scope_count > 0u) {
+                    interpreter.layout_scope_used = (uint8_t *)calloc(
+                        (size_t)interpreter.layout_info.scope_count, 1u);
+                    if (interpreter.layout_scope_used != NULL)
+                        interpreter.layout_scope_used[0] = 1u;
+                }
+            }
+        }
+    } else {
+        layout = NULL;
+    }
     interpreter.doc = doc;
     interpreter.page_index = index;
     interpreter.purpose = purpose;
@@ -1172,6 +1265,7 @@ static QwStatus qw_pdf_render_page_impl(QwPdfViewDoc *doc, size_t index,
                 interpreter.state.ctm.f = -info.crop_box.x0;
             }
         }
+        interpreter.page_ctm = interpreter.state.ctm;
     }
     qw_pdf_interpret(&interpreter, content, content_size);
     if (legacy_purpose) {
@@ -1206,6 +1300,10 @@ static QwStatus qw_pdf_render_page_impl(QwPdfViewDoc *doc, size_t index,
     out_list->mesh_vertex_count = interpreter.mesh_vertex_count;
     out_list->mesh_triangles = interpreter.mesh_triangles;
     out_list->mesh_triangle_count = interpreter.mesh_triangle_count;
+    out_list->layout_glyphs = interpreter.layout_glyphs;
+    out_list->layout_glyph_count = interpreter.layout_glyph_count;
+    out_list->layout = interpreter.layout;
+    free(interpreter.layout_scope_used);
     qw_pdf_view_page_images_free(&page_images);
     qw_pdf_view_page_forms_free(&forms);
     qw_pdf_view_page_inline_images_free(&inlines);
@@ -1266,6 +1364,8 @@ void qw_pdf_display_list_free(QwPdfDisplayList *list) {
     free(list->ramps);
     free(list->mesh_vertices);
     free(list->mesh_triangles);
+    free(list->layout_glyphs);
+    qw_pdf_view_layout_free(list->layout);
     free(list->texts);
     free(list->strings);
     free(list->ops);

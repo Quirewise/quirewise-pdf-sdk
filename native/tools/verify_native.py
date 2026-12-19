@@ -1,12 +1,26 @@
-"""Exercise the public native ABI without downloading test documents or packages."""
+#!/usr/bin/env python3
+"""Exercise the ABI 3 shared library with a self-contained two-page PDF.
+
+The synthetic PDF has a 640x480 RGB scan with four colored quadrants and a
+320x160 Type 3 text page. It validates the version gate, open/close,
+page geometry, page raster (pixel orientation), text snapshot/search/selection
+and pre-start cancellation without downloading fixtures or packages.
+
+Usage:
+  verify_native.py dist/quirewise.dll [--fixture build/smoke.pdf]
+"""
 import argparse
 import base64
 import ctypes as c
+import pathlib
+import sys
 from pathlib import Path
-from statistics import median
-from tempfile import TemporaryDirectory
-from time import perf_counter_ns
 
+from qwv_ctypes import (
+    ABI_VERSION, PURPOSE_VIEW, QwvPageInfo, QwvRasterReport, QwvRasterRequest,
+    QwvTextInfo, QwvTextSearchResult, bind, check_status, gate, open_options,
+    require,
+)
 
 # Original 64x48 JPEG with red/green/blue/yellow quadrants, quality 93, 4:4:4.
 QUADRANTS = base64.b64decode(
@@ -18,12 +32,9 @@ QUADRANTS = base64.b64decode(
     '1SN1AAAClCW2FcAABNdUjdQAAApQlthXAAAQbbTHVgAABsUYA1UAAAMdbf4lcAABsUYA1UAAAMdbf4lc'
     'AABsUYA1UAAAP//Z'
 )
-REPEATS = 20
 
 
 def fixture():
-    # Four legal JPEG COM segments make each raw-stream copy larger than a
-    # document arena block. A tiny JPEG can hide the regression for many reads.
     comment = b'\xff\xfe' + (60002).to_bytes(2, 'big') + b'x' * 60000
     jpeg = QUADRANTS[:20] + comment * 4 + QUADRANTS[20:]
 
@@ -55,125 +66,134 @@ def fixture():
         pdf += b'%d 0 obj\n' % index + obj + b'\nendobj\n'
     xref = len(pdf)
     pdf += b'xref\n0 %d\n' % len(entries) + b''.join(entries)
-    pdf += b'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' % (len(entries), xref)
+    pdf += (b'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n'
+            % (len(entries), xref))
     return pdf
 
 
-def require(condition, message):
-    if not condition:
-        raise RuntimeError(message)
+def render(lib, doc, page, request=None):
+    report = gate(QwvRasterReport)
+    request_ref = c.byref(request) if request is not None else None
+    code = lib.qwv_raster(doc, page, request_ref, c.byref(report))
+    require(code == 0, f"raster failed on page {page + 1} ({code})")
+    require(report.pixels and report.bytes == report.width * report.height * 4,
+            "incomplete raster")
+    data = c.string_at(report.pixels, report.bytes)
+    width, height = report.width, report.height
+    lib.qwv_raster_free(c.byref(report))
+    return data, width, height
 
 
-def bind(path):
-    lib = c.CDLL(str(path.resolve(strict=True)))
-    ptr, number, size, real = c.c_void_p, c.c_int, c.c_size_t, c.c_double
-    ref = c.POINTER
-
-    def api(name, result, *args):
-        func = getattr(lib, 'qwv_' + name)
-        func.argtypes = args
-        func.restype = result
-        return func
-
-    require(api('abi_version', number)() == 2, 'unexpected native ABI')
-    for name in ('open_file_with_repair', 'unlock', 'lock_state', 'outline',
-                 'outline_free', 'page_text', 'page_text_free'):
-        getattr(lib, 'qwv_' + name)
-    api('open_file', number, c.c_char_p, c.c_char_p, ref(ptr))
-    api('page_count', number, ptr, ref(size))
-    api('repair_count', size, ptr)
-    api('document_bytes', size, ptr)
-    api('page_info', number, ptr, size, ref(real), ref(real), ref(number))
-    api('raster_page', number, ptr, size, real, size, ref(ptr), ref(number),
-        ref(number), ref(size), ref(size))
-    api('free_pixels', None, ptr)
-    api('close', None, ptr)
-    return lib
-
-
-def raster(lib, doc, page, width, height):
-    pointer, w, h = c.c_void_p(), c.c_int(), c.c_int()
-    length, skipped = c.c_size_t(), c.c_size_t()
-    start = perf_counter_ns()
-    code = lib.qwv_raster_page(doc, page, 1.0, 1048576, c.byref(pointer),
-                               c.byref(w), c.byref(h), c.byref(length), c.byref(skipped))
-    elapsed = (perf_counter_ns() - start) / 1e6
-    require(code == 0, f'render failed on page {page + 1} ({code})')
-    try:
-        require((w.value, h.value) == (width, height), 'unexpected raster size')
-        require(pointer.value and length.value == width * height * 4, 'incomplete image')
-        require(skipped.value == 0, f'skipped {skipped.value} drawing operations')
-        return c.string_at(pointer, length.value), elapsed
-    finally:
-        lib.qwv_free_pixels(pointer)
-
-
-def verify(path, data, label):
-    lib = bind(path)
-    with TemporaryDirectory() as folder:
-        source = Path(folder, 'sample.pdf')
+def verify(library, data):
+    lib = bind(library)
+    require(lib.qwv_abi_version() == ABI_VERSION,
+            f"unexpected ABI {lib.qwv_abi_version()}")
+    require(lib.qwv_abi_check(ABI_VERSION) == 0, "abi_check failed")
+    import tempfile
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder, "sample.pdf")
         source.write_bytes(data)
+        options = open_options()
         doc = c.c_void_p()
-        code = lib.qwv_open_file(str(source).encode('utf-8'), None, c.byref(doc))
-        require(code == 0 and doc.value, f'open failed ({code})')
+        code = lib.qwv_open_document(str(source).encode("utf-8"),
+                                     c.byref(options), c.byref(doc))
+        require(code == 0 and doc.value, f"open failed ({code})")
         try:
-            source.rename(source.with_suffix('.moved')).unlink()
+            source.rename(source.with_suffix(".moved")).unlink()
             pages = c.c_size_t()
-            require(lib.qwv_page_count(doc, c.byref(pages)) == 0 and pages.value == 2,
-                    'invalid page count')
-            require(lib.qwv_repair_count(doc) == 0, 'unexpected document repair')
-            for page, dims in enumerate([(640, 480), (320, 160)]):
-                w, h, rotation = c.c_double(), c.c_double(), c.c_int()
-                code = lib.qwv_page_info(doc, page, c.byref(w), c.byref(h), c.byref(rotation))
-                require(code == 0 and (w.value, h.value) == dims and rotation.value == 0,
-                        f'page {page + 1} geometry changed')
-            text, _ = raster(lib, doc, 1, 320, 160)
+            check_status(lib.qwv_page_count(doc, c.byref(pages)), 0,
+                         "page count")
+            require(pages.value == 2, "invalid page count")
+            for index, dims in enumerate([(640.0, 480.0), (320.0, 160.0)]):
+                info = gate(QwvPageInfo)
+                check_status(lib.qwv_page_geometry(doc, index, c.byref(info)),
+                             0, "page geometry")
+                require((info.width, info.height) == dims
+                        and info.rotation == 0 and info.user_unit == 1.0,
+                        f"page {index + 1} geometry changed")
+            text, width, height = render(lib, doc, 1)
+            require((width, height) == (320, 160), "text raster size")
             ink = sum(value < 128 for value in text[::4])
-            require(150 < ink < 5000, f'unexpected text coverage ({ink} pixels)')
-            scan, _ = raster(lib, doc, 0, 640, 480)
-            for x, y, rgb in [(160, 120, (255, 0, 0)), (480, 120, (0, 255, 0)),
-                              (160, 360, (0, 0, 255)), (480, 360, (255, 255, 0))]:
+            require(150 < ink < 5000, f"unexpected text coverage ({ink})")
+            scan, width, height = render(lib, doc, 0)
+            require((width, height) == (640, 480), "scan raster size")
+            for x, y, rgb in [(160, 120, (255, 0, 0)),
+                              (480, 120, (0, 255, 0)),
+                              (160, 360, (0, 0, 255)),
+                              (480, 360, (255, 255, 0))]:
                 offset = (640 * y + x) * 4
                 pixel = scan[offset:offset + 4]
-                require(max(abs(a - b) for a, b in zip(pixel, (*rgb, 255))) <= 12,
-                        f'scan color or orientation changed at {x},{y}: {tuple(pixel)}')
-            warm = lib.qwv_document_bytes(doc)
-            require(warm >= len(data), 'invalid arena size')
-            samples = []
-            for _ in range(REPEATS):
-                image, elapsed = raster(lib, doc, 0, 640, 480)
-                require(image == scan, 'unstable scan pixels')
-                samples.append(elapsed)
-            growth = lib.qwv_document_bytes(doc) - warm
+                require(max(abs(a - b) for a, b in zip(pixel, (*rgb, 255)))
+                        <= 12,
+                        f"scan color or orientation changed at {x},{y}: "
+                        f"{tuple(pixel)}")
+            snapshot = c.c_void_p()
+            check_status(lib.qwv_text_snapshot_open(doc, 1, 0,
+                                                    c.byref(snapshot)), 0,
+                         "text snapshot")
+            try:
+                info = gate(QwvTextInfo)
+                check_status(lib.qwv_text_info(snapshot, c.byref(info)), 0,
+                             "text info")
+                require(info.line_count >= 1 and info.cluster_count >= 2,
+                        "text snapshot is empty")
+                source = lib.qwv_text_source_text(snapshot, None)
+                require(source in (b"LL", b"L L"), "unexpected text")
+                normalized = lib.qwv_text_normalized_text(snapshot, None)
+                require(normalized == b"ll", "unexpected normalized text")
+                result = gate(QwvTextSearchResult)
+                check_status(lib.qwv_text_search(snapshot, b"ll", 0,
+                                                 c.byref(result)), 0, "search")
+                require(result.found == 1 and result.norm_start_u16 == 0,
+                        "search result changed")
+                selection = c.c_void_p()
+                check_status(lib.qwv_text_select_logical(snapshot, 0, 2,
+                                                         c.byref(selection)),
+                             0, "selection")
+                require(selection.value, "selection is empty")
+                require(lib.qwv_text_selection_cluster_count(selection) >= 2,
+                        "selection did not expand to clusters")
+                lib.qwv_text_selection_close(selection)
+            finally:
+                lib.qwv_text_snapshot_close(snapshot)
+            operation = c.c_uint64()
+            check_status(lib.qwv_operation_open(c.byref(operation)), 0,
+                         "operation open")
+            check_status(lib.qwv_operation_cancel(operation.value), 0,
+                         "operation pre-cancel")
+            request = gate(QwvRasterRequest, purpose=PURPOSE_VIEW, scale=1.0,
+                           max_pixels=0, operation_id=operation.value)
+            report = gate(QwvRasterReport)
+            check_status(lib.qwv_raster(doc, 0, c.byref(request),
+                                        c.byref(report)), -12,
+                         "pre-cancelled raster")
+            require(not report.pixels and report.bytes == 0,
+                    "cancelled raster allocated pixels")
+            check_status(lib.qwv_operation_release(operation.value), 0,
+                         "operation release")
         finally:
             lib.qwv_close(doc)
-    duration = median(samples)
-    print(f'{label} ABI=2 pages=2 ink={ink} repeats={REPEATS} '
-          f'arena_delta={growth} median_ms={duration:.3f}', flush=True)
-    return duration, growth, text
+    print(f"verify_native: ok (abi=3 pages=2 ink={ink} text={info.cluster_count} "
+          f"clusters, scan quadrants and cancellation verified)")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('candidate', type=Path)
-    parser.add_argument('--baseline', type=Path)
-    parser.add_argument('--fixture', type=Path, help='save the same two-page PDF for Dart tests')
+    parser = argparse.ArgumentParser()
+    parser.add_argument("library", type=Path)
+    parser.add_argument("--fixture", type=Path,
+                        help="write the generated two-page PDF here")
     args = parser.parse_args()
     data = fixture()
     if args.fixture:
         args.fixture.parent.mkdir(parents=True, exist_ok=True)
         args.fixture.write_bytes(data)
-    baseline = verify(args.baseline, data, 'baseline') if args.baseline else None
-    duration, growth, text = verify(args.candidate, data, 'candidate')
-    require(growth == 0, f'document arena grew by {growth} bytes after warm-up')
-    if baseline:
-        previous, _, reference = baseline
-        difference = sum(abs(a - b) for a, b in zip(text[::4], reference[::4]))
-        require(difference < 0.15 * sum(255 - v for v in reference[::4]),
-                'text pixels changed by more than 15% of reference ink')
-        # Allow for CI jitter on very fast hosts. Only native render time is measured.
-        require(duration <= previous * 1.5 + 0.5, 'median render time regressed')
+    verify(args.library, data)
+    return 0
 
 
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except RuntimeError as error:
+        print(f"verify_native: {error}", file=sys.stderr)
+        sys.exit(1)

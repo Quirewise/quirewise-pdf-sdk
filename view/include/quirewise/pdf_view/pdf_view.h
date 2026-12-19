@@ -16,6 +16,7 @@
  */
 
 #include "quirewise/core/core.h"
+#include "quirewise/pdf/pdf_page_analysis.h"
 #include "quirewise/types/status.h"
 
 #include <stddef.h>
@@ -26,7 +27,7 @@ extern "C" {
 #endif
 
 /* Bumped only for ABI-incompatible changes to the declarations below. */
-#define QUIREWISE_PDF_VIEW_ABI_VERSION 33u
+#define QUIREWISE_PDF_VIEW_ABI_VERSION 34u
 
 /* Encryption state of an opened document (R7: three states, no ambiguity). */
 typedef enum QwPdfViewLockState {
@@ -893,6 +894,50 @@ typedef enum QwPdfViewAction {
 QW_API void qw_pdf_view_options_init(QwPdfViewOptions *options);
 
 /*
+ * Document-level font policy. The policy belongs to the view handle and is
+ * copied when set; two handles are independent. The default is
+ * QW_PDF_VIEW_FONT_ALLOW_USER_DIRS with no configured directories and system
+ * fonts off, which behaves as an offline deterministic policy.
+ *
+ * - ALLOW_USER_DIRS: probe the configured user_dirs in order.
+ * - ALLOW_SYSTEM: probe system_dirs, or the platform default directories when
+ *   system_dirs is NULL/0. System fonts are read-only.
+ * - DETERMINISTIC: ignore user_dirs/system_dirs; use embedded programs and
+ *   built-in assets only.
+ *
+ * The effective policy is applied to page layouts and font diagnostics created
+ * after the change. Changing it or calling qw_pdf_view_refresh_fonts() clears
+ * the document's font cache for this handle only.
+ */
+#define QW_PDF_VIEW_FONT_ALLOW_USER_DIRS (1u << 0)
+#define QW_PDF_VIEW_FONT_ALLOW_SYSTEM (1u << 1)
+#define QW_PDF_VIEW_FONT_DETERMINISTIC (1u << 2)
+#define QW_PDF_VIEW_FONT_FLAGS_KNOWN \
+    (QW_PDF_VIEW_FONT_ALLOW_USER_DIRS | QW_PDF_VIEW_FONT_ALLOW_SYSTEM | \
+     QW_PDF_VIEW_FONT_DETERMINISTIC)
+#define QW_PDF_VIEW_FONT_DEFAULT QW_PDF_VIEW_FONT_ALLOW_USER_DIRS
+
+typedef struct QwPdfViewFontOptions {
+    size_t struct_size;
+    uint32_t flags;
+    uint32_t reserved;
+    size_t user_dir_count;
+    const char *const *user_dirs;
+    size_t system_dir_count;
+    const char *const *system_dirs;
+} QwPdfViewFontOptions;
+
+QW_API void qw_pdf_view_font_options_init(QwPdfViewFontOptions *options);
+QW_API QwStatus qw_pdf_view_set_font_options(
+    QwPdfViewDoc *doc, const QwPdfViewFontOptions *options, QwError *error);
+/* Fills `out_options`; directory pointers are borrowed from the handle and
+ * valid until the next set/refresh/close. */
+QW_API QwStatus qw_pdf_view_font_options(
+    const QwPdfViewDoc *doc, QwPdfViewFontOptions *out_options,
+    QwError *error);
+QW_API QwStatus qw_pdf_view_refresh_fonts(QwPdfViewDoc *doc, QwError *error);
+
+/*
  * Opens a PDF from memory. The bytes are copied into the handle arena, so the
  * caller may release its buffer as soon as the call returns.
  *
@@ -928,7 +973,7 @@ QW_API void qw_pdf_view_release(QwPdfViewDoc *doc);
 QW_API void qw_pdf_view_close(QwPdfViewDoc *doc);
 
 /*
- * Cooperative cancellation and single-operation lifecycle (U07).
+ * Cooperative cancellation and single-operation lifecycle.
  *
  * Long renders can be cancelled from another thread. The application creates
  * an operation id before submitting work, optionally cancels it while it is
@@ -1235,6 +1280,36 @@ QW_API QwStatus qw_pdf_view_text_width(const QwPdfViewDoc *doc, size_t index,
                                        const char *font_name, double font_size,
                                        const uint8_t *bytes, size_t length,
                                        double *out_width);
+
+/* Font source and selection diagnostics for one page. The view resolves the
+ * page layout and all of its glyphs under the handle's font policy so
+ * substitution, missing-glyph, fallback and directory events are populated.
+ * Items and all three strings are malloc-owned; release them with
+ * qw_pdf_view_font_diagnostics_free(). */
+typedef struct QwPdfViewFontDiagnostic {
+    uint32_t severity;      /* 0 info, 1 warning, 2 error */
+    uint32_t stage;         /* 0 source, 1 selection */
+    uint32_t codepoint;
+    uint32_t reserved;
+    char *code;
+    char *message;
+    char *path;
+} QwPdfViewFontDiagnostic;
+
+QW_API QwStatus qw_pdf_view_page_font_diagnostics(
+    const QwPdfViewDoc *doc, size_t page_index,
+    QwPdfViewFontDiagnostic **out_items, size_t *out_count, QwError *error);
+QW_API void qw_pdf_view_font_diagnostics_free(
+    QwPdfViewFontDiagnostic *items, size_t count);
+
+/* Extracts the explicit page analysis (hidden text, scan/OCR layers, duplicate
+ * layers, structure and geometry visibility). Locked handles return
+ * QW_STATUS_ERR_SECURITY; out-of-range pages return INVALID_ARGUMENT. The
+ * caller initialises out_info->struct_size to sizeof(QwPdfPageAnalysisInfo).
+ * This query does not change page_info or content_flags and does not raster. */
+QW_API QwStatus qw_pdf_view_page_analysis(
+    const QwPdfViewDoc *doc, size_t page_index,
+    QwPdfPageAnalysisInfo *out_info, QwError *error);
 
 /* ABI version of the linked library. */
 QW_API uint32_t qw_pdf_view_abi_version(void);
