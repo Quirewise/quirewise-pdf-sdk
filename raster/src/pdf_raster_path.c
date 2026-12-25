@@ -4,9 +4,6 @@
  */
 
 #include "quirewise/pdf_raster/pdf_raster.h"
-#include "quirewise/jbig2/jbig2.h"
-#include "quirewise/jp2/jp2.h"
-#include "quirewise/jpeg/jpeg.h"
 #include "pdf_raster_private.h"
 #include "pdf_sample.h"
 
@@ -285,6 +282,7 @@ void qw_raster_layout_text(RasterCtx *ctx, const QwPdfRenderOp *op,
                     record->visibility == QW_PDF_LAYOUT_VISIBILITY_UNKNOWN;
         draw_actions = mode != 3 && (!invisible || want_clip);
         if (draw_actions) {
+            int has_outline = 0;
             int substituted =
                 (draw.flags & (QW_PDF_FONT_DRAW_FLAG_SUBSTITUTED |
                                QW_PDF_FONT_DRAW_FLAG_FALLBACK |
@@ -294,15 +292,9 @@ void qw_raster_layout_text(RasterCtx *ctx, const QwPdfRenderOp *op,
             local.ctm = (QwPdfRenderMatrix){1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
             local.data.text.matrix = record->matrix;
             local.data.text.size = 1.0;
-            if (diag != NULL) {
-                ++diag->text_glyphs_drawn;
-                if (substituted) {
-                    ++diag->text_glyphs_substituted;
-                    op_substituted = 1;
-                }
-            }
             if (draw.kind == QW_PDF_FONT_DRAW_SELF) {
                 qw_raster_layout_self_path(ctx, &local, &draw);
+                has_outline = ctx->path_count >= 2u;
                 if (paint_stroke) {
                     ctx->line_width = entry->stroke_width;
                     memcpy(ctx->stroke, stroke_rgb, sizeof(stroke_rgb));
@@ -339,6 +331,7 @@ void qw_raster_layout_text(RasterCtx *ctx, const QwPdfRenderOp *op,
                     ctx->glyph = &pos;
                 if (ctx->glyph && (!paint_stroke || stroke_only) &&
                     qw_glyph_load_mask(ctx, &bounds)) {
+                    has_outline = 1;
                     if (pos.hint > 0.0)
                         qw_glyph_hint(ctx, &local.ctm);
                     qw_raster_apply_mask(
@@ -349,6 +342,7 @@ void qw_raster_layout_text(RasterCtx *ctx, const QwPdfRenderOp *op,
                 } else {
                     qw_raster_glyph_path(ctx, &local, &font, &glyph, 0.0, 1.0,
                                          paint_stroke);
+                    has_outline = ctx->path_count >= 2u;
                     if (paint_stroke && !stroke_only)
                         ctx->glyph = NULL;
                     if (want_clip || paint_fill) {
@@ -371,11 +365,15 @@ void qw_raster_layout_text(RasterCtx *ctx, const QwPdfRenderOp *op,
                 }
                 ctx->glyph = NULL;
             } else {
-                if (diag != NULL) {
-                    --diag->text_glyphs_drawn;
-                    if (substituted)
-                        --diag->text_glyphs_substituted;
-                    ++diag->text_glyphs_unknown;
+                if (diag != NULL) ++diag->text_glyphs_unknown;
+            }
+            /* An empty charstring resolves to a glyph but paints no outline.
+             * Count a completed mask hit or outline once, even for Tr 2. */
+            if (diag && has_outline && !ctx->oom && !ctx->cancelled) {
+                ++diag->text_glyphs_drawn;
+                if (substituted) {
+                    ++diag->text_glyphs_substituted;
+                    op_substituted = 1;
                 }
             }
         }
@@ -585,12 +583,10 @@ void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
     size_t sample_width;
     size_t sample_height;
     size_t components;
-    uint8_t *decoded_pixels = NULL;
     uint8_t *bilevel = NULL;
     size_t stride = 0u;
     double box_width = 0.0, box_height = 0.0;
-    QwPageImage jp2_image;
-    int has_jp2 = 0;
+    RasterDecodedImage cache_image;
     int rgba_samples = 0;
     int reduce_rgb = 0;
     int filtered;
@@ -626,48 +622,24 @@ void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
     sample_width = entry->width;
     sample_height = entry->height;
     components = (size_t)entry->color_components;
-    if (strcmp(entry->media_type, "image/jpeg") == 0) {
-        uint32_t jpeg_width = 0u;
-        uint32_t jpeg_height = 0u;
-        if (qwjpeg_decode_rgb8(entry->data, entry->size, &decoded_pixels,
-                               &jpeg_width, &jpeg_height) != QW_STATUS_OK) {
+    memset(&cache_image, 0, sizeof(cache_image));
+    if (strcmp(entry->media_type, "image/jpeg") == 0 ||
+        strcmp(entry->media_type, "image/jp2") == 0 ||
+        strcmp(entry->media_type, "image/jbig2") == 0) {
+        if (!qw_image_decode_acquire(ctx->doc, entry, &cache_image)) {
             ++ctx->skipped;
             return;
         }
-        samples = decoded_pixels;
-        sample_width = jpeg_width;
-        sample_height = jpeg_height;
-        components = 3u;
-        decoded = 1;
-    } else if (strcmp(entry->media_type, "image/jp2") == 0) {
-        memset(&jp2_image, 0, sizeof(jp2_image));
-        if (qwjp2_decode(entry->data, entry->size, &jp2_image) !=
-            QW_STATUS_OK) {
-            ++ctx->skipped;
-            return;
+        samples = cache_image.data;
+        sample_width = cache_image.width;
+        sample_height = cache_image.height;
+        components = cache_image.components;
+        rgba_samples = cache_image.rgba;
+        stride = cache_image.stride;
+        decoded = strcmp(entry->media_type, "image/jpeg") == 0 ? 1 : 0;
+        if (strcmp(entry->media_type, "image/jbig2") == 0) {
+            bilevel = cache_image.data;
         }
-        if (jp2_image.kind == QW_PAGE_IMAGE_RGBA32) {
-            components = 4u;
-            rgba_samples = 1;
-        } else if (jp2_image.kind == QW_PAGE_IMAGE_RGB24) {
-            components = 3u;
-        } else if (jp2_image.kind == QW_PAGE_IMAGE_GRAY8) {
-            components = 1u;
-        } else {
-            qwjp2_free(&jp2_image); ++ctx->skipped; return;
-        }
-        samples = jp2_image.data;
-        sample_width = jp2_image.width;
-        sample_height = jp2_image.height;
-        has_jp2 = 1;
-    } else if (strcmp(entry->media_type, "image/jbig2") == 0) {
-        if (sample_width > 262144u || sample_height > 262144u ||
-            sample_width > (size_t)268435456u / sample_height) {
-            ++ctx->skipped;
-            return;
-        }
-        stride = qwjbig2_row_bytes(entry->width);
-        components = 1u;
     } else if (strcmp(entry->media_type, "application/octet-stream") == 0) {
         if (entry->bits_per_component != 8 ||
             (components != 1u && components != 3u && components != 4u) ||
@@ -679,8 +651,7 @@ void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
     width = op->data.image.width;
     height = op->data.image.height;
     if (width == 0.0 || height == 0.0) {
-        if (decoded == 1) qwjpeg_free(decoded_pixels);
-        if (has_jp2) qwjp2_free(&jp2_image);
+        qw_image_decode_release(&cache_image);
         return;
     }
     ax = ctx->scale * op->ctm.a * width;
@@ -689,22 +660,8 @@ void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
     by = -ctx->scale * op->ctm.d * height;
     det = ax * by - ay * bx;
     if (!isfinite(det) || fabs(det) < 1e-9) {
-        if (decoded == 1) qwjpeg_free(decoded_pixels);
-        if (has_jp2) qwjp2_free(&jp2_image);
+        qw_image_decode_release(&cache_image);
         return;
-    }
-    if (stride != 0u) {
-        size_t capacity = stride * sample_height;
-        bilevel = (uint8_t *)malloc(capacity);
-        if (bilevel == NULL ||
-            qwjbig2_decode(entry->data, entry->size, entry->width, entry->height,
-                           bilevel, capacity, NULL, NULL) != QW_STATUS_OK) {
-            free(bilevel);
-            if (decoded == 1) qwjpeg_free(decoded_pixels);
-            if (has_jp2) qwjp2_free(&jp2_image);
-            ++ctx->skipped;
-            return;
-        }
     }
     {
         /* Convert the image origin with the same device mapping as paths,
@@ -841,7 +798,7 @@ void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
                     }
                 }
                 free(columns);
-                qwjpeg_free(decoded_pixels);
+                qw_image_decode_release(&cache_image);
                 return;
             }
         }
@@ -936,11 +893,5 @@ void qw_raster_image(RasterCtx *ctx, const QwPdfRenderOp *op,
             }
         }
     }
-    free(bilevel);
-    if (decoded == 1) {
-        qwjpeg_free(decoded_pixels);
-    }
-    if (has_jp2) {
-        qwjp2_free(&jp2_image);
-    }
+    qw_image_decode_release(&cache_image);
 }

@@ -283,19 +283,25 @@ if(BUILD_TESTING)
 
     # Fast-path proof: counts calls to the text extractor through link-time
     # stubs, so page_info/content_flags must leave the count at zero.
-    add_executable(quirewise_pdf_view_content_fastpath_test
-        tests/pdf_view_content_fastpath_test.c)
-    target_compile_features(quirewise_pdf_view_content_fastpath_test PRIVATE c_std_11)
-    target_link_libraries(quirewise_pdf_view_content_fastpath_test PRIVATE Quirewise::PdfView)
-    if(MSVC)
-        target_compile_options(quirewise_pdf_view_content_fastpath_test PRIVATE /W4)
-    else()
-        target_compile_options(quirewise_pdf_view_content_fastpath_test PRIVATE -Wall -Wextra)
+    # Symbol-interposition proof: its counting stubs replace extractor symbols
+    # at link time. When PdfView itself is shared, internal calls bind inside
+    # the DSO and cannot be intercepted from the executable; keep this proof
+    # for static PdfView. Functional page-text/flag tests cover shared builds.
+    if(NOT QUIREWISE_PDF_VIEW_BUILD_SHARED)
+        add_executable(quirewise_pdf_view_content_fastpath_test
+            tests/pdf_view_content_fastpath_test.c)
+        target_compile_features(quirewise_pdf_view_content_fastpath_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_view_content_fastpath_test PRIVATE Quirewise::PdfView)
+        if(MSVC)
+            target_compile_options(quirewise_pdf_view_content_fastpath_test PRIVATE /W4)
+        else()
+            target_compile_options(quirewise_pdf_view_content_fastpath_test PRIVATE -Wall -Wextra)
+        endif()
+        add_test(NAME quirewise_pdf_view_content_fastpath_test
+            COMMAND quirewise_pdf_view_content_fastpath_test)
+        set_tests_properties(quirewise_pdf_view_content_fastpath_test PROPERTIES
+            ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
     endif()
-    add_test(NAME quirewise_pdf_view_content_fastpath_test
-        COMMAND quirewise_pdf_view_content_fastpath_test)
-    set_tests_properties(quirewise_pdf_view_content_fastpath_test PROPERTIES
-        ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
 
     add_executable(quirewise_pdf_view_image_test tests/pdf_view_image_test.c)
     target_compile_features(quirewise_pdf_view_image_test PRIVATE c_std_11)

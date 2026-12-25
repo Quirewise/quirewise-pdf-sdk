@@ -203,13 +203,112 @@ static int qw_pdf_ensure_image_capacity(QwPdfInterpreter *interpreter) {
     return 1;
 }
 
-static void qw_pdf_emit_image_entry(QwPdfInterpreter *interpreter,
-                                    const QwPdfViewImage *source) {
+static int qw_pdf_image_use_matches(const QwPdfInterpreter *interpreter,
+                                    const QwPdfImageResourceUse *use,
+                                    const QwPdfViewImage *source,
+                                    const QwPdfViewImageResourceId *resource_id,
+                                    int flip_x, int flip_y) {
+    const QwPdfRenderImageEntry *entry;
+    if (use->object_number != resource_id->object_number ||
+        use->generation != resource_id->generation ||
+        use->flip_x != flip_x || use->flip_y != flip_y ||
+        use->width != source->width || use->height != source->height ||
+        use->bits_per_component != source->bits_per_component ||
+        use->color_components != source->color_components ||
+        use->has_decode != (source->has_decode != 0) ||
+        use->size != source->size ||
+        use->has_mask !=
+            (source->mask != NULL && source->mask_size > 0u ? 1 : 0) ||
+        use->mask_size != source->mask_size ||
+        use->mask_width != source->mask_width ||
+        use->mask_height != source->mask_height ||
+        use->image_index >= interpreter->image_count) {
+        return 0;
+    }
+    if (memcmp(use->decode, source->decode, sizeof(use->decode)) != 0) {
+        return 0;
+    }
+    entry = &interpreter->images[use->image_index];
+    return entry->media_type != NULL && source->media_type != NULL &&
+           strcmp(entry->media_type, source->media_type) == 0;
+}
+
+static void qw_pdf_remember_image_use(QwPdfInterpreter *interpreter,
+                                      const QwPdfViewImageResourceId *resource_id,
+                                      const QwPdfViewImage *source,
+                                      int flip_x, int flip_y,
+                                      uint32_t image_index) {
+    QwPdfImageResourceUse *use;
+    if (resource_id == NULL || resource_id->object_number == 0u) {
+        return;
+    }
+    if (interpreter->image_use_count == interpreter->image_use_capacity) {
+        size_t next = interpreter->image_use_capacity == 0u
+                          ? 4u
+                          : interpreter->image_use_capacity * 2u;
+        QwPdfImageResourceUse *grown = (QwPdfImageResourceUse *)realloc(
+            interpreter->image_uses, next * sizeof(QwPdfImageResourceUse));
+        if (grown == NULL) {
+            /* Reuse is an optimisation; the emitted entry stays valid. */
+            return;
+        }
+        interpreter->image_uses = grown;
+        interpreter->image_use_capacity = next;
+    }
+    use = &interpreter->image_uses[interpreter->image_use_count++];
+    memset(use, 0, sizeof(*use));
+    use->object_number = resource_id->object_number;
+    use->generation = resource_id->generation;
+    use->image_index = image_index;
+    use->width = source->width;
+    use->height = source->height;
+    use->bits_per_component = source->bits_per_component;
+    use->color_components = source->color_components;
+    use->flip_x = flip_x;
+    use->flip_y = flip_y;
+    use->has_decode = source->has_decode != 0 ? 1 : 0;
+    memcpy(use->decode, source->decode, sizeof(use->decode));
+    use->size = source->size;
+    use->has_mask = source->mask != NULL && source->mask_size > 0u ? 1 : 0;
+    use->mask_size = source->mask_size;
+    use->mask_width = source->mask_width;
+    use->mask_height = source->mask_height;
+}
+
+static void qw_pdf_emit_image_entry(
+    QwPdfInterpreter *interpreter, const QwPdfViewImage *source,
+    const QwPdfViewImageResourceId *resource_id) {
     QwPdfRenderImageEntry *entry;
     QwPdfRenderOp *op;
+    int flip_x;
+    int flip_y;
+    size_t use_index;
     if (!source->visible) return;
     if (source->data == NULL || source->size == 0u) {
         return;
+    }
+    flip_x = interpreter->state.ctm.a < 0.0 ? 1 : 0;
+    flip_y = interpreter->state.ctm.d < 0.0 ? 1 : 0;
+    if (resource_id != NULL && resource_id->object_number != 0u) {
+        for (use_index = 0u; use_index < interpreter->image_use_count;
+             ++use_index) {
+            const QwPdfImageResourceUse *use =
+                &interpreter->image_uses[use_index];
+            if (!qw_pdf_image_use_matches(interpreter, use, source,
+                                          resource_id, flip_x, flip_y)) {
+                continue;
+            }
+            op = qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_IMAGE);
+            if (op == NULL) {
+                return;
+            }
+            op->data.image.x = 0.0;
+            op->data.image.y = 0.0;
+            op->data.image.width = 1.0;
+            op->data.image.height = 1.0;
+            op->data.image.image_index = use->image_index;
+            return;
+        }
     }
     if (!qw_pdf_ensure_image_capacity(interpreter)) {
         return;
@@ -230,8 +329,8 @@ static void qw_pdf_emit_image_entry(QwPdfInterpreter *interpreter,
     entry->color_components = source->color_components;
     entry->has_decode = source->has_decode;
     memcpy(entry->decode, source->decode, sizeof(entry->decode));
-    entry->flip_x = interpreter->state.ctm.a < 0.0 ? 1 : 0;
-    entry->flip_y = interpreter->state.ctm.d < 0.0 ? 1 : 0;
+    entry->flip_x = flip_x;
+    entry->flip_y = flip_y;
     if (source->mask != NULL && source->mask_size > 0u) {
         uint8_t *mask_copy = (uint8_t *)malloc(source->mask_size);
         if (mask_copy != NULL) {
@@ -254,6 +353,8 @@ static void qw_pdf_emit_image_entry(QwPdfInterpreter *interpreter,
     op->data.image.width = 1.0;
     op->data.image.height = 1.0;
     op->data.image.image_index = (uint32_t)interpreter->image_count;
+    qw_pdf_remember_image_use(interpreter, resource_id, source, flip_x, flip_y,
+                              (uint32_t)interpreter->image_count);
     ++interpreter->image_count;
 }
 
@@ -267,7 +368,14 @@ static void qw_pdf_emit_image(QwPdfInterpreter *interpreter,
         for (i = 0u; i < interpreter->page_images->count; ++i) {
             const QwPdfViewImage *source = &interpreter->page_images->items[i];
             if (source->name != NULL && strcmp(source->name, name) == 0) {
-                qw_pdf_emit_image_entry(interpreter, source);
+                QwPdfViewImageResourceId resource_id;
+                memset(&resource_id, 0, sizeof(resource_id));
+                if (interpreter->doc != NULL && interpreter->scope_depth > 0u) {
+                    (void)qw_pdf_view_image_resource_id_in_scope(
+                        interpreter->doc, interpreter->scopes[0], name,
+                        &resource_id);
+                }
+                qw_pdf_emit_image_entry(interpreter, source, &resource_id);
                 return;
             }
         }
@@ -287,7 +395,13 @@ static void qw_pdf_emit_image(QwPdfInterpreter *interpreter,
                 interpreter->purpose, &image);
         }
         if (image_status == QW_STATUS_OK) {
-            qw_pdf_emit_image_entry(interpreter, &image);
+            QwPdfViewImageResourceId resource_id;
+            memset(&resource_id, 0, sizeof(resource_id));
+            (void)qw_pdf_view_image_resource_id_in_scope(
+                interpreter->doc,
+                interpreter->scopes[interpreter->scope_depth - 1u], name,
+                &resource_id);
+            qw_pdf_emit_image_entry(interpreter, &image, &resource_id);
             qw_pdf_view_image_free(&image);
         }
     }
@@ -737,6 +851,7 @@ void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
                                                     1u],
                                 interpreter->pending_name, &soft_mask) ==
                                 QW_STATUS_OK) {
+                            if (interpreter->depth + 2u < QW_PDF_MAX_DEPTH) {
                             op = qw_pdf_emit(
                                 interpreter, QW_PDF_RENDER_OP_SOFT_MASK_BEGIN);
                             if (op != NULL) {
@@ -783,6 +898,9 @@ void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
                             }
                             qw_pdf_emit(interpreter,
                                         QW_PDF_RENDER_OP_SOFT_MASK_END);
+                            } else if (soft_mask.scope != NULL) {
+                                qw_pdf_view_scope_free(soft_mask.scope);
+                            }
                         }
                     }
                 }
@@ -1303,6 +1421,7 @@ static QwStatus qw_pdf_render_page_impl(QwPdfViewDoc *doc, size_t index,
     out_list->layout_glyphs = interpreter.layout_glyphs;
     out_list->layout_glyph_count = interpreter.layout_glyph_count;
     out_list->layout = interpreter.layout;
+    free(interpreter.image_uses);
     free(interpreter.layout_scope_used);
     qw_pdf_view_page_images_free(&page_images);
     qw_pdf_view_page_forms_free(&forms);

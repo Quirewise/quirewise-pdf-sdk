@@ -96,7 +96,6 @@ static double qw_pdf_icc_srgb_encode(double value) {
     return 1.055 * pow(value, 1.0 / 2.4) - 0.055;
 }
 
-
 void qw_pdf_icc_convert_rgb(uint8_t *samples, size_t count,
                                    const uint8_t *profile, size_t size) {
     const uint8_t *rx;
@@ -155,8 +154,6 @@ void qw_pdf_icc_convert_rgb(uint8_t *samples, size_t count,
     }
 }
 
-
-
 static double qw_pdf_lab_inv(double t) {
     double t3 = t * t * t;
     return t3 > 0.008856 ? t3 : (t - 16.0 / 116.0) / 7.787;
@@ -186,6 +183,7 @@ void qw_pdf_lab_to_rgb(double L, double a, double b,
         -0.9787684, 1.9161415, 0.0334540,
         0.0719453, -0.2289914, 1.4052427
     };
+    (void)white; /* ICC-labelled path; this fallback keeps its fixed D65 constants */
     out[0] = qw_pdf_lab_srgb(to_srgb[0] * x + to_srgb[1] * y + to_srgb[2] * z);
     out[1] = qw_pdf_lab_srgb(to_srgb[3] * x + to_srgb[4] * y + to_srgb[5] * z);
     out[2] = qw_pdf_lab_srgb(to_srgb[6] * x + to_srgb[7] * y + to_srgb[8] * z);

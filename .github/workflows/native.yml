@@ -34,6 +34,7 @@ jobs:
       - run: python -m unittest discover -s native/tools -p test_upstream.py
       - run: python native/tools/clone_quirewise.py
       - run: python native/tools/build_native.py
+      - run: python native/tools/release_notices.py dist/${{ matrix.file }}
       - run: python native/tools/verify_abi.py dist/${{ matrix.file }}
       - run: python native/tools/verify_native.py dist/${{ matrix.file }} --fixture build/smoke.pdf
       - run: python native/tools/verify_security.py dist/${{ matrix.file }}
@@ -93,7 +94,9 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: tested-${{ matrix.file }}
-          path: dist/${{ matrix.file }}
+          path: |
+            dist/${{ matrix.file }}
+            dist/NOTICES.txt
           if-no-files-found: error
   publish:
     if: startsWith(github.ref, 'refs/tags/native-v') && github.event_name == 'push'
@@ -108,7 +111,7 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           pattern: tested-*
-          merge-multiple: true
+          merge-multiple: false
           path: dist
       - name: Publish the two verified binaries and their checksums
         env:
@@ -119,8 +122,11 @@ jobs:
           [[ "$TAG" =~ ^native-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           sdk="v$(cat VERSION)"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$sdk" --jq .sha)" = "$(git rev-parse HEAD)"
-          (cd dist && sha256sum quirewise.dll libquirewise.so > SHA256SUMS)
+          cmp dist/tested-quirewise.dll/NOTICES.txt dist/tested-libquirewise.so/NOTICES.txt
+          cp dist/tested-quirewise.dll/{quirewise.dll,NOTICES.txt} dist/
+          cp dist/tested-libquirewise.so/libquirewise.so dist/
+          (cd dist && sha256sum quirewise.dll libquirewise.so NOTICES.txt > SHA256SUMS)
           gh release create "$TAG" --verify-tag --latest=false \
             --title "Quirewise PDF Native ${TAG#native-v}" \
-            --notes "Windows and Linux x64 · ABI 3 · SDK $sdk. Verify SHA256SUMS and use bindings from the same tag. ABI 2 binaries are rejected explicitly. [Migration guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG/docs/MIGRATION-ABI-3.md)" \
-            dist/quirewise.dll dist/libquirewise.so dist/SHA256SUMS
+            --notes "Windows and Linux x64 · ABI 3 · SDK $sdk. Verify SHA256SUMS, redistribute NOTICES.txt with the library and use bindings from the same tag. ABI 2 binaries are rejected explicitly. [Migration guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG/docs/MIGRATION-ABI-3.md)" \
+            dist/quirewise.dll dist/libquirewise.so dist/NOTICES.txt dist/SHA256SUMS

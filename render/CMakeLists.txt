@@ -151,6 +151,18 @@ if(BUILD_TESTING)
     set_tests_properties(quirewise_pdf_render_test PROPERTIES
         ENVIRONMENT "QW_PDF_RENDER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
 
+    add_executable(quirewise_pdf_render_image_reuse_test
+        tests/pdf_render_image_reuse_test.c)
+    target_compile_features(quirewise_pdf_render_image_reuse_test PRIVATE c_std_11)
+    target_link_libraries(quirewise_pdf_render_image_reuse_test PRIVATE Quirewise::PdfRender)
+    if(MSVC)
+        target_compile_options(quirewise_pdf_render_image_reuse_test PRIVATE /W4)
+    else()
+        target_compile_options(quirewise_pdf_render_image_reuse_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME quirewise_pdf_render_image_reuse_test
+        COMMAND quirewise_pdf_render_image_reuse_test)
+
     add_executable(quirewise_pdf_render_fuzz_smoke tests/pdf_render_fuzz_smoke.c)
     target_compile_features(quirewise_pdf_render_fuzz_smoke PRIVATE c_std_11)
     target_link_libraries(quirewise_pdf_render_fuzz_smoke PRIVATE Quirewise::PdfRender)

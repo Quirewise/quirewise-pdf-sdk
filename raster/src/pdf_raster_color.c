@@ -59,20 +59,22 @@ static void qw_raster_set_lum(double c[3], double l) {
 }
 
 static void qw_raster_set_sat(double c[3], double s) {
-    double max = c[0] > c[1] ? c[0] : c[1];
-    double min = c[0] < c[1] ? c[0] : c[1];
+    double max = c[0];
+    double min = c[0];
     double mid;
     int max_i = 0;
     int min_i = 0;
     int mid_i = 1;
     int i;
-    if (c[2] > max) {
-        max = c[2];
-        max_i = 2;
-    }
-    if (c[2] < min) {
-        min = c[2];
-        min_i = 2;
+    for (i = 1; i < 3; ++i) {
+        if (c[i] > max) {
+            max = c[i];
+            max_i = i;
+        }
+        if (c[i] < min) {
+            min = c[i];
+            min_i = i;
+        }
     }
     for (i = 0; i < 3; ++i) {
         if (i != max_i && i != min_i) {
@@ -121,7 +123,9 @@ void qw_raster_blend_mode(int mode, const double backdrop[3],
         return;
     case QW_PDF_BLEND_COLOR_DODGE:
         for (i = 0; i < 3; ++i) {
-            if (source[i] >= 1.0) {
+            if (backdrop[i] <= 0.0) {
+                out[i] = 0.0;
+            } else if (source[i] >= 1.0) {
                 out[i] = 1.0;
             } else {
                 double v = backdrop[i] / (1.0 - source[i]);
@@ -131,7 +135,9 @@ void qw_raster_blend_mode(int mode, const double backdrop[3],
         return;
     case QW_PDF_BLEND_COLOR_BURN:
         for (i = 0; i < 3; ++i) {
-            if (source[i] <= 0.0) {
+            if (backdrop[i] >= 1.0) {
+                out[i] = 1.0;
+            } else if (source[i] <= 0.0) {
                 out[i] = 0.0;
             } else {
                 double v = 1.0 - (1.0 - backdrop[i]) / source[i];

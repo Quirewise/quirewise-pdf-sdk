@@ -2,6 +2,19 @@
   global:
     qw_pdf_raster_abi_version;
     qw_pdf_raster_diagnostic_coverage;
+    qw_pdf_raster_glyph_cache_clear;
+    qw_pdf_raster_glyph_cache_enabled;
+    qw_pdf_raster_glyph_cache_reset_stats;
+    qw_pdf_raster_glyph_cache_set_budget;
+    qw_pdf_raster_glyph_cache_set_enabled;
+    qw_pdf_raster_glyph_cache_stats;
+    qw_pdf_raster_image_cache_clear;
+    qw_pdf_raster_image_cache_enabled;
+    qw_pdf_raster_image_cache_reset_stats;
+    qw_pdf_raster_image_cache_set_budget;
+    qw_pdf_raster_image_cache_set_document_bound;
+    qw_pdf_raster_image_cache_set_enabled;
+    qw_pdf_raster_image_cache_stats;
     qw_pdf_raster_image_free;
     qw_pdf_raster_options_init;
     qw_pdf_raster_page;

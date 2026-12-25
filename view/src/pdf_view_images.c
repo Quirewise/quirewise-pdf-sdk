@@ -427,14 +427,14 @@ static int qw_pdf_view_image_from_stream(QwPdfDocument *document,
                     qw_pdf_icc_convert_gray(
                         copy, (size_t)out->width * out->height,
                         gray_buffer.data, gray_buffer.size)) {
-                    size_t pixels = (size_t)out->width * out->height;
-                    uint8_t *rgb = (uint8_t *)malloc(pixels * 3u);
+                    size_t gray_pixels = (size_t)out->width * out->height;
+                    uint8_t *rgb = (uint8_t *)malloc(gray_pixels * 3u);
                     size_t i;
                     if (rgb == NULL) {
                         qw_buffer_free(&gray_buffer);
                         return -1;
                     }
-                    for (i = 0u; i < pixels; ++i) {
+                    for (i = 0u; i < gray_pixels; ++i) {
                         uint8_t value = copy[i];
                         rgb[i * 3u] = value;
                         rgb[i * 3u + 1u] = value;
@@ -442,7 +442,7 @@ static int qw_pdf_view_image_from_stream(QwPdfDocument *document,
                     }
                     free(copy);
                     copy = rgb;
-                    payload_size = pixels * 3u;
+                    payload_size = gray_pixels * 3u;
                     out->color_components = 3;
                     free((void *)out->media_type);
                     out->media_type = qw_pdf_view_strdup(
@@ -793,6 +793,67 @@ QwStatus qw_pdf_view_image_in_scope_for_purpose(
     }
     return qw_pdf_view_image_in_scope_purpose(doc, scope, image_name, purpose,
                                               0, out_image);
+}
+
+QwStatus qw_pdf_view_image_resource_id_in_scope(
+    const QwPdfViewDoc *doc, const QwPdfViewScope *scope,
+    const char *image_name, QwPdfViewImageResourceId *out_id) {
+    QwPdfObj *resources;
+    QwPdfObj *xobjects;
+    size_t i;
+
+    if (out_id != NULL) {
+        memset(out_id, 0, sizeof(*out_id));
+    }
+    if (doc == NULL || doc->document == NULL || image_name == NULL ||
+        out_id == NULL) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    if (doc->lock != QW_PDF_VIEW_UNLOCKED) {
+        return QW_STATUS_ERR_SECURITY;
+    }
+    if (scope != NULL && scope->doc != doc) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    resources = scope != NULL ? scope->resources : NULL;
+    if (resources == NULL || resources->kind != QW_PDF_DICT) {
+        return QW_STATUS_ERR_UNSUPPORTED;
+    }
+    xobjects = qw_pdf_resolve(doc->document,
+                              qw_pdf_dict_get(doc->document, resources,
+                                              "XObject"));
+    if (xobjects == NULL || xobjects->kind != QW_PDF_DICT) {
+        return QW_STATUS_ERR_UNSUPPORTED;
+    }
+    for (i = 0u; i < xobjects->value.dict.count; ++i) {
+        QwPdfObj *stream;
+        const char *subtype;
+        if (strcmp(xobjects->value.dict.entries[i].key, image_name) != 0) {
+            continue;
+        }
+        stream = qw_pdf_resolve(doc->document,
+                                xobjects->value.dict.entries[i].value);
+        if (stream == NULL || stream->kind != QW_PDF_STREAM) {
+            return QW_STATUS_ERR_UNSUPPORTED;
+        }
+        subtype = qw_pdf_obj_name(
+            doc->document,
+            qw_pdf_stream_dict_get(doc->document, stream, "Subtype"));
+        if (subtype == NULL || strcmp(subtype, "Image") != 0) {
+            return QW_STATUS_ERR_UNSUPPORTED;
+        }
+        /*
+         * Direct image streams are valid but have no document-stable object
+         * identity here; leave the zero pair instead of inventing one from
+         * the resource name or decoded bytes.
+         */
+        if (stream->object_number > 0 && stream->generation >= 0) {
+            out_id->object_number = (uint64_t)stream->object_number;
+            out_id->generation = (uint64_t)stream->generation;
+        }
+        return QW_STATUS_OK;
+    }
+    return QW_STATUS_ERR_UNSUPPORTED;
 }
 
 static int qw_pdf_view_inline_delimiter(uint8_t c) {

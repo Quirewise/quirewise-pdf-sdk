@@ -237,6 +237,21 @@ typedef struct QwPdfViewImage {
     int visible;               /* /OC visibility (1 when absent) */
 } QwPdfViewImage;
 
+/*
+ * Identity of the parsed image stream behind a scoped resource name.
+ *
+ * This is document-object identity, not resource-name or payload equality:
+ * the same indirect image object keeps the same pair across scopes and
+ * repeated lookups, while shadowing resources and separate objects with
+ * identical pixels have different pairs. An all-zero pair means the entry is
+ * direct (or has no positive object number) and must not be shared. The pair
+ * is meaningful only while the owning document stays open.
+ */
+typedef struct QwPdfViewImageResourceId {
+    uint64_t object_number;
+    uint64_t generation;
+} QwPdfViewImageResourceId;
+
 typedef struct QwPdfViewPageImages {
     size_t struct_size;        /* sizeof(QwPdfViewPageImages) */
     QwPdfViewImage *items;     /* malloc-owned */
@@ -365,6 +380,17 @@ QW_API QwStatus qw_pdf_view_image_in_scope_for_purpose(
     const QwPdfViewDoc *doc, const QwPdfViewScope *scope,
     const char *image_name, QwPdfPurpose purpose,
     QwPdfViewImage *out_image);
+
+/*
+ * Resolves the parsed identity of an image XObject in `scope` without
+ * decoding it. On success, fills `out_id`; an all-zero pair identifies a
+ * valid image object that has no reusable indirect identity. Returns
+ * ERR_UNSUPPORTED when the name is absent or does not resolve to an Image
+ * stream. Does not inspect payload bytes or compare resource names.
+ */
+QW_API QwStatus qw_pdf_view_image_resource_id_in_scope(
+    const QwPdfViewDoc *doc, const QwPdfViewScope *scope,
+    const char *image_name, QwPdfViewImageResourceId *out_id);
 
 /* Releases an entry returned by qw_pdf_view_image_in_scope(). */
 QW_API void qw_pdf_view_image_free(QwPdfViewImage *image);

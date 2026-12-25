@@ -98,6 +98,40 @@ be uploaded as a texture or written as PNG by a host.
 `qw_pdf_view_close()` 单独释放，也不受文档 `max_memory` 的 1/16 限制；若需要
 按 view 句柄的生命周期释放，需在公开 view 契约中提供接口。
 
+调用方可通过公开的 `qw_pdf_raster_glyph_cache_set_enabled`、`..._enabled`、
+`..._set_budget`、`..._clear`、`..._reset_stats` 与 `..._stats`（结构
+`QwPdfRasterGlyphCacheStats`，调用前设 `struct_size`）控制当前线程的字形缓存
+开关/预算、清空并读取轮廓/掩码条目数、字节、解析/构建、命中/未命中、替换、
+淘汰、清空、文档切换与预算拒绝计数。预算默认 4 MiB，`set_budget(0)` 恢复默认，
+其他值立即生效；缩小预算会立即按槽位顺序淘汰已缓存块（低于存储开销的预算会让
+后续存储按预算拒绝计数，渲染继续）。`reset_stats` 只清计数，保留开关、预算与
+条目；这些函数只影响调用线程，不改变渲染像素，也不改变上述随另一文档释放或
+线程退出的生命周期。
+
+## 解码图像缓存
+
+JPEG、JP2 与 JBIG2 的像素解码按线程缓存，供 `IMAGE` 绘制复用。缓存的键是
+codec 类型、声明宽高和压缩字节的精确比较（FNV 仅作查找提示），不保存
+PDF/view/显示列表指针，也不按资源名或对象号推断内容；因此同一线程重建
+显示列表或重复渲染页面仍可命中，不同文档只有压缩字节与解释尺寸完全相同时
+才共享。JP2 的 RGBA/RGB/灰度结果、JBIG2 的行字节与位图长度随条目保存；
+`/Decode`、`/SMask`、翻转、CTM、裁剪、透明度和混合仍在每次绘制时应用。
+
+每线程默认预算 **16 MiB**，计入压缩字节副本与解码后像素；超预算时按最近
+最少使用淘汰旧条目。单个结果本身超过预算时不写入缓存，该次绘制仍使用由调用
+释放的临时结果，像素不变；取消在开始绘制前返回时不解码、不写缓存。缓存随
+线程退出释放。调用方可通过公开的 `qw_pdf_raster_image_cache_set_enabled`、
+`..._enabled`、`..._set_budget`、`..._set_document_bound`、`..._clear`、
+`..._reset_stats` 与 `..._stats`（结构 `QwPdfRasterImageCacheStats`，调用前设
+`struct_size`）控制当前线程的开关/预算/文档作用域/清空并读取命中、解码次数、
+活动条目与字节、淘汰、预算拒绝及文档变更计数；这些函数只影响调用线程，零预算
+恢复 16 MiB 默认值，缩小预算立即按 LRU 淘汰，`reset_stats` 保留开关、预算与
+文档作用域。默认按压缩字节内容寻址、可跨文档复用；`set_document_bound(1)`
+开启文档作用域：条目只属于存入它的文档，调用线程渲染另一文档，或观察到该文档
+句柄/页数/arena 增长/锁状态变化时丢弃全部条目并计 `document_changes`（与字形
+缓存相同的观察口径）；切换该模式会清空当前线程条目。它不是 Image SDK 的跨格式
+解码结果缓存，也不处理多帧选择或跨线程共享。
+
 ## 缩略图
 
 `qw_pdf_raster_thumbnail(doc, page, max_w, max_h, options, &image)` 按最大边

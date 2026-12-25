@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.65.0
+
+Reuse indirect image resources in display lists.
+
 ## 0.40.0 - 2026-12-11
 
 - Golden dump no longer prints the image payload hash: identical bytes

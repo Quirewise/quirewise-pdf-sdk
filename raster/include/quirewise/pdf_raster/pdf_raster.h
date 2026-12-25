@@ -209,6 +209,106 @@ QW_API QwStatus qw_pdf_raster_page_op(const struct QwPdfViewDoc *doc,
 
 QW_API void qw_pdf_raster_image_free(QwPdfRasterImage *image);
 
+/*
+ * Optional observations and per-thread controls for the decoded-image cache
+ * (JPEG/JP2/JBIG2). The cache is private to each OS thread; every function
+ * here affects or reports only the calling thread. Disabling clears that
+ * thread's entries; a zero budget restores the default 16 MiB. Shrinking the
+ * budget evicts least-recently-used entries immediately. By default entries
+ * are content-addressed and may be reused across documents on the same
+ * thread; set_document_bound(1) opts into document scope: entries belong to
+ * the document that stored them and are dropped (counted in
+ * document_changes) when the calling thread renders another document, or
+ * observes its handle/page count/arena growth/lock state change. Toggling the
+ * mode clears this thread's entries. These controls never change rendered
+ * pixels or codec error handling.
+ */
+typedef struct QwPdfRasterImageCacheStats {
+    size_t struct_size;       /* caller sets to sizeof(...) before the call */
+    int enabled;              /* 0 disabled, 1 enabled */
+    size_t budget_bytes;      /* effective payload budget */
+    size_t used_bytes;        /* compressed copies + decoded payloads */
+    size_t occupied_bytes;    /* used_bytes + cache-store bookkeeping */
+    size_t entry_count;       /* live decoded entries (at most 64) */
+    uint64_t hits;            /* draws served from a stored decoded entry */
+    uint64_t misses;          /* enabled lookups without a stored entry */
+    uint64_t decodes;         /* codec calls actually made */
+    uint64_t decode_errors;   /* failed or invalid codec results */
+    uint64_t stores;          /* decoded entries inserted */
+    uint64_t evictions;       /* entries removed by LRU/budget pressure */
+    uint64_t budget_denials;  /* decodes returned one-shot because too large */
+    uint64_t clears;          /* clear/disable calls that removed entries */
+    uint64_t document_changes;/* document-bound mode: entries dropped on doc change */
+    int document_bound;       /* 1 when the optional document scope is enabled */
+} QwPdfRasterImageCacheStats;
+
+QW_API void qw_pdf_raster_image_cache_set_enabled(int enabled);
+QW_API int qw_pdf_raster_image_cache_enabled(void);
+/* bytes==0 restores the 16 MiB default; never changes max_pixels/budgets. */
+QW_API void qw_pdf_raster_image_cache_set_budget(size_t bytes);
+/* 1 = document-bound entries (cleared on document change); 0 = content only. */
+QW_API void qw_pdf_raster_image_cache_set_document_bound(int enabled);
+QW_API void qw_pdf_raster_image_cache_clear(void);
+/* Resets counters and the incoming cache event only; keeps enabled/budget. */
+QW_API void qw_pdf_raster_image_cache_reset_stats(void);
+/*
+ * Fills *out for the calling thread. Returns ERR_INVALID_ARGUMENT for NULL or
+ * when out->struct_size != sizeof(QwPdfRasterImageCacheStats), otherwise OK.
+ * Does not modify cache contents or counters.
+ */
+QW_API QwStatus qw_pdf_raster_image_cache_stats(
+    QwPdfRasterImageCacheStats *out);
+
+/*
+ * Optional observations and per-thread controls for the glyph outline and
+ * coverage-mask cache used by text rendering. The cache is private to each OS
+ * thread and to the current document: switching, unlocking or closing the
+ * document drops it. Every function here affects or reports only the calling
+ * thread. Disabling and clear() drop that thread's glyph entries. The payload
+ * budget defaults to 4 MiB; set_budget(0) restores that default, any other
+ * value is used as the effective budget and shrinking it evicts cached blocks
+ * immediately (a budget below the per-thread store bookkeeping makes stores
+ * fail as budget denials while rendering continues). reset_stats() zeroes
+ * counters while keeping the enabled state and the budget. These controls
+ * never change rendered pixels, glyph selection or error handling.
+ */
+typedef struct QwPdfRasterGlyphCacheStats {
+    size_t struct_size;        /* caller sets to sizeof(...) before the call */
+    int enabled;               /* 0 disabled, 1 enabled */
+    size_t budget_bytes;       /* effective payload budget */
+    size_t used_bytes;         /* payload bytes in cached glyph blocks */
+    size_t occupied_bytes;     /* used_bytes + per-thread store bookkeeping */
+    size_t outline_entries;    /* live cached glyph outlines */
+    size_t mask_entries;       /* live cached coverage masks */
+    uint64_t outline_hits;     /* outline lookups served from the cache */
+    uint64_t outline_misses;   /* enabled outline lookups without an entry */
+    uint64_t outline_parses;   /* font outline parses actually performed */
+    uint64_t mask_hits;        /* coverage lookups served from the cache */
+    uint64_t mask_misses;      /* enabled coverage lookups without an entry */
+    uint64_t mask_builds;      /* coverage masks built and stored */
+    uint64_t evictions;        /* blocks discarded for budget pressure */
+    uint64_t outline_replacements;
+    uint64_t mask_replacements;
+    uint64_t clears;           /* clear/disable calls that dropped entries */
+    uint64_t document_changes; /* store rebuilds for a new/changed document */
+    uint64_t budget_denials;   /* entries rejected because too large */
+} QwPdfRasterGlyphCacheStats;
+
+QW_API void qw_pdf_raster_glyph_cache_set_enabled(int enabled);
+QW_API int qw_pdf_raster_glyph_cache_enabled(void);
+QW_API void qw_pdf_raster_glyph_cache_clear(void);
+/* bytes==0 restores the default 4 MiB; shrinking evicts cached blocks now. */
+QW_API void qw_pdf_raster_glyph_cache_set_budget(size_t bytes);
+/* Resets counters only; keeps enabled state, budget and cached entries. */
+QW_API void qw_pdf_raster_glyph_cache_reset_stats(void);
+/*
+ * Fills *out for the calling thread. Returns ERR_INVALID_ARGUMENT for NULL or
+ * when out->struct_size != sizeof(QwPdfRasterGlyphCacheStats), otherwise OK.
+ * Does not modify cache contents or counters.
+ */
+QW_API QwStatus qw_pdf_raster_glyph_cache_stats(
+    QwPdfRasterGlyphCacheStats *out);
+
 QW_API uint32_t qw_pdf_raster_abi_version(void);
 
 /* Bitmask of QW_PDF_RASTER_DIAG_* facts this build can report. */

@@ -79,6 +79,19 @@ target_link_libraries(app PRIVATE Quirewise::PdfRender)
 `IMAGE`（单位正方形 + 当时 CTM），然后从 `EI` 之后继续词法。目前支持
 无过滤样本与 DCTDecode。
 
+## 图像条目复用与所有权
+
+同一显示列表内，重复绘制同一间接图像对象且翻转、`/Decode`、`/SMask`、尺寸、
+位深、分量和介质类型一致时，后续 `IMAGE` op 引用已有 `images[image_index]`，
+不再复制条目或载荷。键是 view 解析出的 PDF 对象身份
+（`qw_pdf_view_image_resource_id_in_scope()`）加解释参数，不是资源名或内容相等；
+同名 Form 遮蔽、相反翻转、不同 `/Decode`、遮罩与不同对象同像素都会得到独立
+条目。内联图像与零身份的直接对象保持逐次复制。
+
+条目仍由显示列表独占：`images` 中每个条目拥有自己的载荷、介质类型与遮罩，
+多个 op 只共享条目索引；`qw_pdf_display_list_free()` 所有权约定不变。复用表是
+单次渲染的临时状态，不跨页、不跨显示列表，也不构成解码缓存或预算淘汰。
+
 ## 阴影
 
 `sh` 在显示列表里产出 `SHADING_AXIAL`（kind 30，轴向端点）或

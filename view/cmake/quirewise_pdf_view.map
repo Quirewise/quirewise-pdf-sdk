@@ -26,6 +26,7 @@
     qw_pdf_view_image_free;
     qw_pdf_view_image_in_scope;
     qw_pdf_view_image_in_scope_for_purpose;
+    qw_pdf_view_image_resource_id_in_scope;
     qw_pdf_view_last_error;
     qw_pdf_view_layout_free;
     qw_pdf_view_layout_glyph;

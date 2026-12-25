@@ -1,0 +1,13 @@
+Quirewise PDF SDK
+Copyright 2026 Quirewise contributors
+
+This SDK is distributed under the Apache License, Version 2.0.
+It includes earlier Quirewise code under the MIT License (LICENSES/MIT.txt).
+The native and Dart components retain their original LumaLeaf attribution
+and MIT terms in their respective NOTICE and LICENSES directories.
+The native release includes the license texts for pinned dependencies
+and embedded fonts in NOTICES.txt. Redistribute that file with the library.
+
+PDF test fixtures embed Noto Sans Regular under the SIL Open Font License
+1.1 (LICENSES/OFL.txt).
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
