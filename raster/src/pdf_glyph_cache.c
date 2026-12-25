@@ -27,9 +27,6 @@
 #endif
 
 #include "pdf_raster_private.h"
-#ifdef QUIREWISE_PDF_USE_GRAPHICS
-#include "quirewise/pdf_render/pdf_render_graphics.h"
-#endif
 
 #define GLYPH_SLOTS 1024u
 #define HALF_SLOTS (GLYPH_SLOTS / 2u)
@@ -58,7 +55,6 @@ typedef struct Coverage {
 typedef struct GlyphBlock {
     void *data;
     size_t size;
-    int normalized;
 } GlyphBlock;
 
 typedef struct GlyphFontHash {
@@ -366,7 +362,7 @@ static void *glyph_store_get(const QwPdfViewDoc *doc, size_t index,
     if (store == NULL)
         return NULL;
     slot = &store->blocks[index];
-    if (!bytes) return slot->normalized ? NULL : slot->data;
+    if (!bytes) return slot->data;
     budget = glyph_cache_budget();
     if (sizeof(*store) + store->bytes - slot->size + bytes > budget) {
         /* Discard old entries in cyclic order. Leave the requested block
@@ -393,79 +389,10 @@ static void *glyph_store_get(const QwPdfViewDoc *doc, size_t index,
     data = realloc(slot->data, bytes);
     if (!data) return NULL;
     store->bytes = store->bytes - slot->size + bytes;
-    slot->normalized = 0;
     slot->data = data;
     slot->size = bytes;
     return data;
 }
-
-#ifdef QUIREWISE_PDF_USE_GRAPHICS
-/* Normalized outlines occupy the same budget and outline slots as legacy
- * paths. They are independent of placement, scale, stroke and subpixel phase.
- * Keep the two payload layouts disjoint even on an exact slot collision. */
-typedef struct GenericOutline {
-    uint64_t font;
-    size_t bytes;
-    uint32_t gid;
-    size_t count;
-    QgrGlyphSegment segments[];
-} GenericOutline;
-
-static size_t generic_slot(uint64_t font, uint32_t gid) {
-    return (size_t)((font ^ (font >> 32) ^ gid) % HALF_SLOTS);
-}
-
-static const QgrGlyphSegment *generic_lookup(void *user, uint64_t font,
-                                            size_t bytes, uint32_t gid,
-                                            size_t *count) {
-    RasterCtx *ctx = (RasterCtx *)user;
-    GlyphStore *store = glyph_store_ensure(ctx->doc);
-    size_t slot = generic_slot(font, gid);
-    if (store && store->blocks[slot].normalized) {
-        const GenericOutline *o = store->blocks[slot].data;
-        if (o && o->font == font && o->bytes == bytes && o->gid == gid) {
-            ++qw_glyph_counters.outline_hits;
-            *count = o->count;
-            return o->segments;
-        }
-    }
-    /* The adapter decodes the font immediately on a miss. */
-    ++qw_glyph_counters.outline_misses;
-    ++qw_glyph_counters.outline_parses;
-    return NULL;
-}
-
-static void generic_store(void *user, uint64_t font, size_t bytes, uint32_t gid,
-                          const QgrGlyphSegment *segments, size_t count) {
-    RasterCtx *ctx = (RasterCtx *)user;
-    size_t slot = generic_slot(font, gid);
-    GlyphStore *store;
-    GenericOutline *o;
-    int replaced;
-    if (ctx->oom || qw_raster_cancelled(ctx) ||
-        count > (GLYPH_BLOCK_MAX - sizeof(*o)) / sizeof(*segments)) return;
-    store = glyph_store_ensure(ctx->doc);
-    if (!store) return;
-    replaced = store->blocks[slot].data != NULL;
-    o = glyph_store_get(ctx->doc, slot, sizeof(*o) + count * sizeof(*segments));
-    if (!o) return;
-    store->blocks[slot].normalized = 1;
-    if (replaced) ++qw_glyph_counters.outline_replacements;
-    o->font = font;
-    o->bytes = bytes;
-    o->gid = gid;
-    o->count = count;
-    if (count) memcpy(o->segments, segments, count * sizeof(*segments));
-}
-
-QW_PDF_RASTER_LOCAL void qw_glyph_outline_cache_init(
-    RasterCtx *ctx, QwPdfGraphicsOutlineCache *cache) {
-    cache->struct_size = sizeof(*cache);
-    cache->user = ctx;
-    cache->lookup = generic_lookup;
-    cache->store = generic_store;
-}
-#endif
 
 /* FNV-1a of the font program bytes plus interpretation flags. Identical font
  * bytes reuse entries across pages and documents; different streams miss. */
@@ -575,40 +502,6 @@ QW_PDF_RASTER_LOCAL int qw_glyph_placement(
                           font->size, glyph->gid, size, ctx->scale,
                           {tm->a, tm->b, tm->c, tm->d},
                           {m->a, m->b, m->c, m->d},
-                          x - pos->x, y - pos->y, stroke, pos->hint};
-    pos->slot = (size_t)(glyph_key_hash(&pos->key) % HALF_SLOTS);
-    return 1;
-}
-
-/* Generic glyph commands carry resolved outlines and a program fingerprint
- * instead of raw font tables. Use the same Coverage slots, key layout and
- * document token as layout text so hits are shared across both executors. */
-QW_PDF_RASTER_LOCAL int qw_generic_glyph_placement(
-    RasterCtx *ctx, const QwPdfRenderMatrix *combined, uint64_t font_hash,
-    size_t font_size, uint32_t gid, uint32_t advance_1000,
-    double stroke, GlyphPlacement *pos) {
-    GlyphStore *store;
-    double x, y, ppem;
-    if (ctx == NULL || ctx->doc == NULL || combined == NULL || pos == NULL ||
-        font_hash == 0u || font_size == 0u || gid == 0u)
-        return 0;
-    store = glyph_store_ensure(ctx->doc);
-    qw_raster_point(ctx, combined, 0.0, 0.0, &x, &y);
-    if (!(fabs(x) < 1e8 && fabs(y) < 1e8)) return 0;
-    memset(pos, 0, sizeof(*pos));
-    pos->x = (int)floor(x);
-    pos->y = (int)floor(y);
-    ppem = fabs(combined->d * ctx->scale);
-    if (stroke < 0.0 && advance_1000 >= 900u && advance_1000 <= 1100u &&
-        ppem >= 6.0 && ppem < 21.0 &&
-        fabs(combined->a) > 0.75 * fabs(combined->d) &&
-        fabs(combined->a) < 1.25 * fabs(combined->d) &&
-        combined->b == 0.0 && combined->c == 0.0)
-        pos->hint = fmin(1.0, (21.0 - ppem) / 8.0);
-    pos->key = (GlyphKey){font_hash, store != NULL ? store->token : 0u,
-                          font_size, gid, 1.0, ctx->scale,
-                          {combined->a, combined->b, combined->c, combined->d},
-                          {1.0, 0.0, 0.0, 1.0},
                           x - pos->x, y - pos->y, stroke, pos->hint};
     pos->slot = (size_t)(glyph_key_hash(&pos->key) % HALF_SLOTS);
     return 1;

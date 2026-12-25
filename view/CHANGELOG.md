@@ -2,7 +2,7 @@
 
 ## 0.65.0
 
-Resolve an image XObject in its resource scope without decoding its pixels. The object number and generation allow reuse for the lifetime of a document. A zero pair identifies a resource that cannot be shared by identity. Optional Unicode normalization is disabled by default.
+Resolve an image XObject in its resource scope without decoding its pixels. The object number and generation allow reuse for the lifetime of a document. A zero pair identifies a resource that cannot be shared by identity.
 
 ## 0.58.0 - 2026-12-11
 

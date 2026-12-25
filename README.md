@@ -94,10 +94,8 @@ For installed consumers, set `CMAKE_PREFIX_PATH` to the installation prefix
 and use `find_package(QuirewisePdfRaster CONFIG REQUIRED)`. Link your target
 against `Quirewise::PdfRaster`.
 
-The Color, Raster, Graphics and Unicode integration switches default to OFF.
-They require additional matching engine packages outside the public native
-source lock. The prebuilt qwv downloads use the default rendering path.
-The experimental Graphics text route remains disabled.
+The prebuilt qwv libraries use the same PDF rendering path as the default
+source build with the pinned dependencies.
 
 ## Licensing
 

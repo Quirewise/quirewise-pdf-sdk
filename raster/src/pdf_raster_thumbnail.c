@@ -9,10 +9,6 @@
 #include <math.h>
 #include <string.h>
 
-#ifdef QUIREWISE_PDF_USE_RASTER
-#include "quirewise/raster/raster.h"
-#endif
-
 QwStatus qw_pdf_raster_thumbnail(const QwPdfViewDoc *doc, size_t index,
                                  uint32_t max_width, uint32_t max_height,
                                  const QwPdfRasterOptions *options,
@@ -20,15 +16,9 @@ QwStatus qw_pdf_raster_thumbnail(const QwPdfViewDoc *doc, size_t index,
     QwPdfViewPageInfo info;
     QwPdfRasterOptions local;
     double base_scale;
-#ifdef QUIREWISE_PDF_USE_RASTER
-    double fitted_scale;
-    int fitted_width, fitted_height;
-    QwrPlanStatus plan;
-#else
     double scale;
     int width_px;
     int height_px;
-#endif
     QwStatus status;
 
     if (doc == NULL || out_image == NULL || max_width == 0u ||
@@ -52,20 +42,6 @@ QwStatus qw_pdf_raster_thumbnail(const QwPdfViewDoc *doc, size_t index,
         (void)qw_pdf_raster_options_init(&local);
     }
     base_scale = local.scale > 0.0 ? local.scale : 1.0;
-#ifdef QUIREWISE_PDF_USE_RASTER
-    plan = qwr_fit_thumbnail(info.width, info.height, base_scale, max_width,
-                             max_height, &fitted_scale, &fitted_width,
-                             &fitted_height);
-    (void)fitted_width;
-    (void)fitted_height;
-    if (plan != QWR_PLAN_OK) {
-        return plan == QWR_PLAN_RESOURCE_LIMIT
-                   ? QW_STATUS_ERR_RESOURCE_LIMIT
-                   : QW_STATUS_ERR_INVALID_ARGUMENT;
-    }
-    local.scale = fitted_scale;
-    return qw_pdf_raster_page(doc, index, &local, out_image);
-#else
     scale = base_scale;
     if (scale * info.width > (double)max_width) {
         scale = (double)max_width / info.width;
@@ -88,5 +64,4 @@ QwStatus qw_pdf_raster_thumbnail(const QwPdfViewDoc *doc, size_t index,
     }
     local.scale = scale;
     return qw_pdf_raster_page(doc, index, &local, out_image);
-#endif
 }

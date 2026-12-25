@@ -24,7 +24,7 @@ To roll back, restore the previous client code, SDK `v0.64.0` and native release
 
 ## Rendering and licensing
 
-The C components now expose per-thread glyph and image cache controls. The renderer can reuse repeated indirect image resources within a document. These component APIs are separate from the 86 exported qwv functions. The native downloads use the default rendering path. Experimental Graphics text replay remains disabled.
+The C components now expose per-thread glyph and image cache controls. The renderer can reuse repeated indirect image resources within a document. These component APIs are separate from the 86 exported qwv functions. The native downloads use the default rendering path.
 
 The SDK uses Apache-2.0. Earlier MIT notices remain in place. The eleven pinned dependencies retain their MIT terms and the embedded Noto fonts use SIL OFL 1.1. Keep `NOTICES.txt` with redistributed libraries.
 

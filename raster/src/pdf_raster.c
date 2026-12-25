@@ -827,21 +827,8 @@ QwStatus qw_pdf_raster_page_impl(const QwPdfViewDoc *doc, size_t index,
         }
         if (out_diag != NULL && list.layout != NULL)
             qw_raster_fill_text_diagnostics(out_diag, list.layout);
-        {
-            int graphics_handled = 0;
-#ifdef QUIREWISE_PDF_USE_GRAPHICS
-            if (status == QW_STATUS_OK) {
-                QwStatus graphics_status =
-                    qw_raster_graphics_attempt(&ctx, &list);
-                if (graphics_status != QW_STATUS_ERR_UNSUPPORTED) {
-                    status = graphics_status;
-                    graphics_handled = 1;
-                }
-            }
-#endif
-            if (!graphics_handled && status == QW_STATUS_OK) {
-                status = qw_raster_exec(&ctx, &list, 0u, list.op_count);
-            }
+        if (status == QW_STATUS_OK) {
+            status = qw_raster_exec(&ctx, &list, 0u, list.op_count);
         }
         qw_pdf_display_list_free(&list);
         if (status != QW_STATUS_OK) {

@@ -5,10 +5,6 @@
 
 #include "pdf_render_internal.h"
 
-#ifdef QUIREWISE_PDF_USE_COLOR
-#include "quirewise/color/color.h"
-#endif
-
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -218,9 +214,6 @@ static int qw_pdf_ensure_pattern_capacity(QwPdfInterpreter *interpreter) {
 
 void qw_pdf_paint_color_to_rgb(const double *color,
                                       size_t components, double rgb[3]) {
-#ifdef QUIREWISE_PDF_USE_COLOR
-    qwc_paint_to_rgb(color, components, rgb);
-#else
     size_t i;
     if (color == NULL || components == 0u) {
         rgb[0] = 0.0;
@@ -245,7 +238,6 @@ void qw_pdf_paint_color_to_rgb(const double *color,
         if (rgb[i] < 0.0) rgb[i] = 0.0;
         if (rgb[i] > 1.0) rgb[i] = 1.0;
     }
-#endif
 }
 
 void qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,

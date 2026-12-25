@@ -598,14 +598,7 @@ static void test_blank_and_embedded_body(void) {
     qw_pdf_view_close(doc);
 }
 
-#ifdef QUIREWISE_PDF_USE_GRAPHICS
-#include "../src/pdf_raster_private.h"
-#endif
-
 int main(void) {
-#ifdef QUIREWISE_PDF_USE_GRAPHICS
-    if (getenv("QW_TEST_GRAPHICS_TEXT")) qw_raster_graphics_set_text_enabled(1);
-#endif
     test_nonembedded_watermark("font/watermark-nonembedded.pdf", 0);
     test_nonembedded_watermark("font/watermark-nonembedded-widths.pdf", 1);
     test_embedded_watermark();

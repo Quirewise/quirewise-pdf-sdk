@@ -10,9 +10,6 @@
 
 #include <stdlib.h>
 #include <string.h>
-#ifdef QUIREWISE_PDF_VIEW_USE_UNICODE
-#include "quirewise/unicode/unicode.h"
-#endif
 
 typedef struct T12Emit {
     uint16_t *units;
@@ -99,9 +96,6 @@ static int t12_in_ranges(uint32_t scalar, const uint32_t *ranges,
 }
 
 static int t12_is_whitespace(uint32_t scalar) {
-#ifdef QUIREWISE_PDF_VIEW_USE_UNICODE
-    return qwu_is_whitespace(scalar);
-#else
     static const uint32_t ranges[] = {
         0x0009u, 0x000Du, 0x0020u, 0x0020u, 0x0085u, 0x0085u, 0x00A0u, 0x00A0u,
         0x1680u, 0x1680u, 0x2000u, 0x200Au, 0x2028u, 0x2029u, 0x202Fu, 0x202Fu,
@@ -109,7 +103,6 @@ static int t12_is_whitespace(uint32_t scalar) {
     };
     return t12_in_ranges(scalar, ranges,
                          sizeof(ranges) / (2u * sizeof(ranges[0])));
-#endif
 }
 
 /* Optional diacritics, zero-width formatting characters and variation
@@ -140,7 +133,6 @@ static int t12_is_ignorable(uint32_t scalar) {
                          sizeof(ranges) / (2u * sizeof(ranges[0])));
 }
 
-#ifndef QUIREWISE_PDF_VIEW_USE_UNICODE
 static uint32_t t12_fold_case(uint32_t scalar) {
     if (scalar >= 'A' && scalar <= 'Z') {
         return scalar + 0x20u;
@@ -199,56 +191,6 @@ static size_t t12_fold(uint32_t scalar, uint32_t out[4]) {
     out[0] = t12_fold_case(scalar);
     return 1u;
 }
-#else
-/*
- * Unicode search folding: NFKC case folding is performed per source scalar so
- * every produced UTF-16 unit keeps the logical span of its atom. The legacy
- * optional-diacritic policy is retained for Latin-1: a precomposed letter
- * whose canonical decomposition is a starter plus ignorable marks folds to
- * that starter (so "e + U+0301" and "é" still normalize alike). Default-
- * ignorable characters already disappear through NFKC case folding; the
- * legacy ignorable table still covers scalars that were historically
- * removed by this search form.
- */
-static size_t t12_fold_unicode(uint32_t scalar, uint32_t out[18]) {
-    uint32_t mapped[18];
-    size_t count = qwu_nfkc_casefold_scalar(scalar, mapped);
-    size_t out_count = 0u;
-    size_t index;
-    for (index = 0u; index < count; ++index) {
-        uint32_t value = mapped[index];
-        if (value == 0u || t12_is_ignorable(value)) {
-            continue;
-        }
-        if (value >= 0x00C0u && value <= 0x00FFu) {
-            uint32_t decomposed[4];
-            size_t part_count =
-                qwu_canonical_decompose(value, decomposed, 4u);
-            if (part_count > 1u) {
-                size_t part;
-                int marks_only = 1;
-                for (part = 1u; part < part_count; ++part) {
-                    if (!t12_is_ignorable(decomposed[part])) {
-                        marks_only = 0;
-                        break;
-                    }
-                }
-                if (marks_only) {
-                    value = decomposed[0];
-                    if (value == 0u || t12_is_ignorable(value)) {
-                        continue;
-                    }
-                }
-            }
-        }
-        if (out_count >= 18u) {
-            break;
-        }
-        out[out_count++] = value;
-    }
-    return out_count;
-}
-#endif
 
 static int t12_emit_space(T12Emit *emit, int with_spans, int *pending,
                           size_t *pending_start, size_t *pending_end) {
@@ -278,11 +220,7 @@ static int t12_normalize_atoms(const QwPdfViewTextAtom *atoms,
     memset(&emit, 0, sizeof(emit));
     for (index = 0u; index < atom_count; ++index) {
         const QwPdfViewTextAtom *atom = &atoms[index];
-#ifdef QUIREWISE_PDF_VIEW_USE_UNICODE
-        uint32_t folded[18];
-#else
         uint32_t folded[4];
-#endif
         size_t folded_count;
         size_t part;
 
@@ -318,32 +256,12 @@ static int t12_normalize_atoms(const QwPdfViewTextAtom *atoms,
             }
             continue;
         }
-#ifdef QUIREWISE_PDF_VIEW_USE_UNICODE
-        folded_count = t12_fold_unicode(atom->scalar, folded);
-#else
         if (!t12_emit_space(&emit, with_spans, &pending, &pending_start,
                             &pending_end)) {
             goto fail;
         }
         folded_count = t12_fold(atom->scalar, folded);
-#endif
         for (part = 0u; part < folded_count; ++part) {
-#ifdef QUIREWISE_PDF_VIEW_USE_UNICODE
-            if (t12_is_whitespace(folded[part])) {
-                if (!pending) {
-                    pending = 1;
-                    pending_start = atom->span_start;
-                    pending_end = atom->span_end;
-                } else {
-                    pending_end = atom->span_end;
-                }
-                continue;
-            }
-            if (!t12_emit_space(&emit, with_spans, &pending, &pending_start,
-                                &pending_end)) {
-                goto fail;
-            }
-#endif
             if (!t12_emit_scalar(&emit, folded[part], atom->span_start,
                                  atom->span_end, with_spans)) {
                 goto fail;

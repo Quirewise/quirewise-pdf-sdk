@@ -494,9 +494,6 @@ static void test_cancel_consistency(void) {
 }
 
 int main(void) {
-#ifdef QUIREWISE_PDF_USE_GRAPHICS
-    if (getenv("QW_TEST_GRAPHICS_TEXT")) qw_raster_graphics_set_text_enabled(1);
-#endif
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
     test_cold_warm_and_disabled();

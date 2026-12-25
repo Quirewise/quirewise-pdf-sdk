@@ -13,14 +13,6 @@ include(CTest)
 
 option(QUIREWISE_PDF_RENDER_BUILD_SHARED "Build as a shared library" OFF)
 option(QUIREWISE_PDF_RENDER_BUILD_TOOL "Build the pdfrenderdump golden tool" ON)
-option(QUIREWISE_PDF_SDK_USE_COLOR
-       "Use the standalone Quirewise::Color library for paint RGB math" OFF)
-set(QUIREWISE_COLOR_SOURCE_DIR "" CACHE PATH
-    "quirewise-color source tree used when QUIREWISE_PDF_SDK_USE_COLOR is ON")
-option(QUIREWISE_PDF_SDK_USE_GRAPHICS
-       "Expose the optional Quirewise::Graphics display-list output" OFF)
-set(QUIREWISE_GRAPHICS_SOURCE_DIR "" CACHE PATH
-    "quirewise-graphics source tree used when QUIREWISE_PDF_SDK_USE_GRAPHICS is ON")
 
 if(QUIREWISE_PDF_RENDER_BUILD_SHARED)
     set(QW_LIBRARY_TYPE SHARED)
@@ -56,28 +48,6 @@ if(NOT TARGET Quirewise::PdfView)
         find_package(QuirewisePdfView CONFIG REQUIRED)
     endif()
 endif()
-if(QUIREWISE_PDF_SDK_USE_COLOR AND NOT TARGET Quirewise::Color)
-    if(QUIREWISE_COLOR_SOURCE_DIR)
-        set(BUILD_TESTING OFF)
-        add_subdirectory("${QUIREWISE_COLOR_SOURCE_DIR}"
-                         "${CMAKE_CURRENT_BINARY_DIR}/quirewise-color"
-                         EXCLUDE_FROM_ALL)
-        unset(BUILD_TESTING)
-    else()
-        find_package(QuirewiseColor CONFIG REQUIRED)
-    endif()
-endif()
-if(QUIREWISE_PDF_SDK_USE_GRAPHICS AND NOT TARGET Quirewise::Graphics)
-    if(QUIREWISE_GRAPHICS_SOURCE_DIR)
-        set(BUILD_TESTING OFF)
-        add_subdirectory("${QUIREWISE_GRAPHICS_SOURCE_DIR}"
-                         "${CMAKE_CURRENT_BINARY_DIR}/quirewise-graphics"
-                         EXCLUDE_FROM_ALL)
-        unset(BUILD_TESTING)
-    else()
-        find_package(QuirewiseGraphics CONFIG REQUIRED)
-    endif()
-endif()
 
 add_library(quirewise_pdf_render ${QW_LIBRARY_TYPE}
     src/pdf_render.c
@@ -104,11 +74,6 @@ if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "GNU" AND QUIREWISE_PDF_RENDER_BUILD_S
 endif()
 target_link_libraries(quirewise_pdf_render
     PUBLIC Quirewise::Types Quirewise::Core Quirewise::Pdf Quirewise::PdfView)
-if(QUIREWISE_PDF_SDK_USE_COLOR)
-    target_link_libraries(quirewise_pdf_render PRIVATE Quirewise::Color)
-    target_compile_definitions(quirewise_pdf_render PRIVATE
-        QUIREWISE_PDF_USE_COLOR=1)
-endif()
 target_compile_features(quirewise_pdf_render PUBLIC c_std_11)
 target_include_directories(quirewise_pdf_render
     PUBLIC
@@ -125,23 +90,13 @@ if(UNIX)
 endif()
 if(QUIREWISE_PDF_RENDER_BUILD_SHARED)
     if(WIN32)
-        if(QUIREWISE_PDF_SDK_USE_GRAPHICS)
-            set(_qw_render_exports
-                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_render_graphics.def")
-        else()
-            set(_qw_render_exports
-                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_render.def")
-        endif()
+        set(_qw_render_exports
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_render.def")
         target_link_options(quirewise_pdf_render PRIVATE
             "${_qw_render_exports}")
     else()
-        if(QUIREWISE_PDF_SDK_USE_GRAPHICS)
-            set(_qw_render_exports
-                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_render_graphics.map")
-        else()
-            set(_qw_render_exports
-                "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_render.map")
-        endif()
+        set(_qw_render_exports
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_render.map")
         target_link_options(quirewise_pdf_render PRIVATE
             "-Wl,--version-script=${_qw_render_exports}")
     endif()
@@ -153,27 +108,12 @@ install(TARGETS quirewise_pdf_render EXPORT QuirewisePdfRenderTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-    PATTERN "pdf_render_graphics.h" EXCLUDE)
-if(QUIREWISE_PDF_SDK_USE_GRAPHICS)
-    install(FILES include/quirewise/pdf_render/pdf_render_graphics.h
-        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/quirewise/pdf_render)
-endif()
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT QuirewisePdfRenderTargets
     NAMESPACE Quirewise::
     FILE QuirewisePdfRenderTargets.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/QuirewisePdfRender)
 
-if(QUIREWISE_PDF_SDK_USE_COLOR)
-    set(QW_PDF_RENDER_COLOR_FIND_DEPENDENCY "find_dependency(QuirewiseColor CONFIG)")
-else()
-    set(QW_PDF_RENDER_COLOR_FIND_DEPENDENCY "")
-endif()
-if(QUIREWISE_PDF_SDK_USE_GRAPHICS)
-    set(QW_PDF_RENDER_GRAPHICS_FIND_DEPENDENCY "find_dependency(QuirewiseGraphics CONFIG)")
-else()
-    set(QW_PDF_RENDER_GRAPHICS_FIND_DEPENDENCY "")
-endif()
 configure_package_config_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/QuirewisePdfRenderConfig.cmake.in"
     "${CMAKE_CURRENT_BINARY_DIR}/QuirewisePdfRenderConfig.cmake"
@@ -186,18 +126,6 @@ install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/QuirewisePdfRenderConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/QuirewisePdfRenderConfigVersion.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/QuirewisePdfRender)
-
-if(QUIREWISE_PDF_SDK_USE_GRAPHICS)
-    # The adapter is part of the Render library itself: the public
-    # qw_pdf_display_list_to_graphics()/qw_pdf_render_page_to_graphics()
-    # entry points are exported from this target and Raster consumes them
-    # instead of compiling a second copy of the adapter.
-    target_sources(quirewise_pdf_render PRIVATE
-        src/pdf_render_graphics_adapter.c)
-    target_link_libraries(quirewise_pdf_render PUBLIC Quirewise::Graphics)
-    target_compile_definitions(quirewise_pdf_render PRIVATE
-        QUIREWISE_PDF_USE_GRAPHICS=1)
-endif()
 
 if(QUIREWISE_PDF_RENDER_BUILD_TOOL)
     add_executable(pdfrenderdump tools/pdfrenderdump.c)
@@ -234,27 +162,6 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME quirewise_pdf_render_image_reuse_test
         COMMAND quirewise_pdf_render_image_reuse_test)
-
-    if(QUIREWISE_PDF_SDK_USE_GRAPHICS)
-        add_executable(quirewise_pdf_render_graphics_bridge_test
-            tests/pdf_render_graphics_bridge_test.c)
-        target_compile_features(quirewise_pdf_render_graphics_bridge_test
-            PRIVATE c_std_11)
-        target_link_libraries(quirewise_pdf_render_graphics_bridge_test
-            PRIVATE Quirewise::PdfRender Quirewise::Graphics)
-        if(MSVC)
-            target_compile_options(quirewise_pdf_render_graphics_bridge_test
-                PRIVATE /W4)
-        else()
-            target_compile_options(quirewise_pdf_render_graphics_bridge_test
-                PRIVATE -Wall -Wextra)
-        endif()
-        add_test(NAME quirewise_pdf_render_graphics_bridge_test
-            COMMAND quirewise_pdf_render_graphics_bridge_test)
-        set_tests_properties(quirewise_pdf_render_graphics_bridge_test
-            PROPERTIES ENVIRONMENT
-                "QW_PDF_RENDER_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
-    endif()
 
     add_executable(quirewise_pdf_render_fuzz_smoke tests/pdf_render_fuzz_smoke.c)
     target_compile_features(quirewise_pdf_render_fuzz_smoke PRIVATE c_std_11)
