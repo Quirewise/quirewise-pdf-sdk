@@ -79,6 +79,19 @@ target_link_libraries(app PRIVATE Quirewise::PdfRender)
 `IMAGE`（单位正方形 + 当时 CTM），然后从 `EI` 之后继续词法。目前支持
 无过滤样本与 DCTDecode。
 
+## 图像条目复用与所有权
+
+同一显示列表内，重复绘制同一间接图像对象且翻转、`/Decode`、`/SMask`、尺寸、
+位深、分量和介质类型一致时，后续 `IMAGE` op 引用已有 `images[image_index]`，
+不再复制条目或载荷。键是 view 解析出的 PDF 对象身份
+（`qw_pdf_view_image_resource_id_in_scope()`）加解释参数，不是资源名或内容相等；
+同名 Form 遮蔽、相反翻转、不同 `/Decode`、遮罩与不同对象同像素都会得到独立
+条目。内联图像与零身份的直接对象保持逐次复制。
+
+条目仍由显示列表独占：`images` 中每个条目拥有自己的载荷、介质类型与遮罩，
+多个 op 只共享条目索引；`qw_pdf_display_list_free()` 所有权约定不变。复用表是
+单次渲染的临时状态，不跨页、不跨显示列表，也不构成解码缓存或预算淘汰。
+
 ## 阴影
 
 `sh` 在显示列表里产出 `SHADING_AXIAL`（kind 30，轴向端点）或
@@ -101,6 +114,30 @@ PaintType），图案内容在图案空间解释一次并记为 op 区间；FILL
 `mesh_vertices`（位置 + RGB）与 `mesh_triangles`（索引）表，op 记录区间；
 消费者按三角形做 Gouraud 插值。type 5 按 /VerticesPerRow 展开为格点三角形；
 type 6（Coons）与 type 7（张量补丁）均按 6×6 采样细分为三角形。
+
+## 可选 Graphics 显示列表输出
+
+当 `QUIREWISE_PDF_SDK_USE_GRAPHICS=ON`（顶层 `QUIREWISE_PDF_SDK_USE_GRAPHICS`，
+`Quirewise::Graphics` 由 `QUIREWISE_GRAPHICS_SOURCE_DIR` 源码树或已安装包提供）
+时，Render 自身编译并导出内部单一适配器（`src/pdf_render_graphics_adapter.c`），
+安装公开头 `quirewise/pdf_render/pdf_render_graphics.h` 并在共享库导出：
+
+- `qw_pdf_display_list_to_graphics(list, borrow_images, &out)`：把已解释的
+  `QwPdfDisplayList` 转为冻结的独立 `QgrDisplayList`；`borrow_images==0` 深拷贝
+  每个图像条目的载荷/遮罩/媒体类型，非 0 借用 PDF 显示列表的只读存储（调用方
+  须在释放 PDF 列表前销毁 Graphics 列表，Raster 路由即如此使用）。渐变 stops 与
+  网格数组两种策略下均按值复制。不支持 op、未平衡状态 fail-closed 返回
+  `QW_STATUS_ERR_UNSUPPORTED` 且不返回部分列表；OOM 单独返回；NULL 参数返回
+  `QW_STATUS_ERR_INVALID_ARGUMENT` 并清零输出。
+- `qw_pdf_render_page_to_graphics(doc, page, purpose, &out, diagnostics)`：以
+  `purpose` 语义解释页面（过滤规则同 `qw_pdf_render_page_for_purpose`），转换时
+  深拷贝图像并在返回前释放中间 PDF 列表；诊断结构透传。渲染错误原样返回，
+  Graphics 子集之外的内容返回 `QW_STATUS_ERR_UNSUPPORTED` 且输出为 NULL。
+
+该公开输出与 Raster 的 Graphics 路由共用同一转换函数，不再各自编译适配器副本；
+默认 OFF 构建不编译适配器、不安装该头、不导出符号。Render 包配置在 ON 时添加
+`find_dependency(QuirewiseGraphics CONFIG)`；共享库导出表见
+`cmake/quirewise_pdf_render_graphics.{map,def}`。
 
 ## 回归基线
 

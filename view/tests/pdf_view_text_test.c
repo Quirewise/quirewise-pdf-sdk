@@ -74,12 +74,39 @@ static void test_s02_equiv(void) {
         }
         strcat(expected, S02_LINE);
         strcat(expected_norm, S02_LINE);
+#ifdef QUIREWISE_PDF_VIEW_USE_UNICODE
+        {
+            char *hit;
+            while ((hit = strstr(expected_norm, "\xEF\xBC\x8C")) != NULL) {
+                *hit = ',';
+                memmove(hit + 1, hit + 3, strlen(hit + 3) + 1u);
+            }
+        }
+#endif
     }
     CHECK(strcmp(text, expected) == 0, "s02 source text");
     text = qw_pdf_view_text_normalized_text(snap, &bytes);
     CHECK(strcmp(text, expected_norm) == 0, "s02 normalized text");
     CHECK(qw_pdf_view_text_normalized_utf16_units(snap) == 242u,
           "s02 normalized u16");
+#ifdef QUIREWISE_PDF_VIEW_USE_UNICODE
+    {
+        int found = 0;
+        size_t norm_start = 0u;
+        size_t norm_end = 0u;
+        qw_error_clear(&error);
+        CHECK(qw_pdf_view_text_search(snap, "\xEF\xBC\x8C", 0u, &found,
+                                      &norm_start, &norm_end,
+                                      &error) == QW_STATUS_OK &&
+                  found == 1,
+              "s02 unicode fullwidth comma search");
+        found = 0;
+        CHECK(qw_pdf_view_text_search(snap, ",", 0u, &found, &norm_start,
+                                      &norm_end, &error) == QW_STATUS_OK &&
+                  found == 1,
+              "s02 unicode ascii comma search");
+    }
+#endif
 
     /* line geometry and cluster mapping */
     line = *qw_pdf_view_text_line(snap, 0u);

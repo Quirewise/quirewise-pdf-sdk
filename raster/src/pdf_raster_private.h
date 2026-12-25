@@ -96,6 +96,47 @@ typedef struct QwGlyphCacheStats {
     int enabled;
 } QwGlyphCacheStats;
 
+/*
+ * Thread-local decoded JPEG/JP2/JBIG2 cache. Entries are content-addressed by
+ * the exact compressed bytes plus declared dimensions and codec kind; they
+ * never retain PDF, view or display-list pointers. The byte budget bounds the
+ * copied source plus decoded payloads and evicts least-recently-used entries.
+ * These are private stress/test diagnostics, not public raster ABI.
+ */
+typedef struct QwImageDecodeStats {
+    uint64_t hits;
+    uint64_t misses;
+    uint64_t decodes;       /* codec calls actually made */
+    uint64_t decode_errors; /* failed decodes or invalid sample extents */
+    uint64_t stores;
+    uint64_t evictions;
+    uint64_t budget_denials;
+    uint64_t clears;
+    size_t entries;
+    size_t bytes;
+    size_t occupied_bytes;
+    size_t budget;
+    uint64_t doc_changes; /* document-bound mode: document changes dropped entries */
+    int enabled;
+    int document_bound;   /* optional document scope is on */
+} QwImageDecodeStats;
+
+/* One acquired decode. `cached` results are borrowed until a later cache
+ * mutation on this thread or thread exit; `owned` non-cached results must be
+ * passed to qw_image_decode_release(). */
+typedef struct RasterDecodedImage {
+    uint8_t *data;
+    size_t data_size;
+    uint32_t width;
+    uint32_t height;
+    size_t components;
+    size_t stride;
+    int rgba;
+    int kind;
+    int cached;
+    int owned;
+} RasterDecodedImage;
+
 typedef struct GlyphPlacement {
     GlyphKey key;
     int x, y;
@@ -161,15 +202,72 @@ typedef struct RasterCtx {
 } RasterCtx;
 
 QW_PDF_RASTER_LOCAL int qw_raster_cancelled(RasterCtx *ctx);
+QW_PDF_RASTER_LOCAL void qw_raster_mask_release(RasterCtx *ctx);
+QW_PDF_RASTER_LOCAL void qw_raster_ctx_release(RasterCtx *ctx);
 QW_PDF_RASTER_LOCAL int qw_raster_push(RasterCtx *ctx, double x, double y);
+QW_PDF_RASTER_LOCAL void qw_raster_save_state(RasterCtx *ctx);
+QW_PDF_RASTER_LOCAL void qw_raster_restore_state(RasterCtx *ctx);
+/* Transparency-group transaction shared by the legacy executor and the
+ * optional Graphics replay: begin installs a transparent/isolated or
+ * backdrop-seeded group buffer (knockout additionally snapshots the backdrop),
+ * end composites it back with the invoking state's alpha/blend. The knockout
+ * helpers wrap a single paint while inside a knockout group. */
+QW_PDF_RASTER_LOCAL void qw_raster_group_begin(RasterCtx *ctx, int isolated,
+                                               int knockout);
+QW_PDF_RASTER_LOCAL void qw_raster_group_end(RasterCtx *ctx);
+QW_PDF_RASTER_LOCAL int qw_raster_knockout_active(const RasterCtx *ctx);
+QW_PDF_RASTER_LOCAL uint8_t *qw_raster_knockout_begin(RasterCtx *ctx);
+QW_PDF_RASTER_LOCAL void qw_raster_knockout_end(RasterCtx *ctx,
+                                                uint8_t *layer);
 
 /* Glyph outline caching, coverage caching and light automatic hinting. */
 QW_PDF_RASTER_LOCAL void qw_glyph_cache_begin(const QwPdfViewDoc *doc);
 QW_PDF_RASTER_LOCAL void qw_glyph_cache_set_enabled(int enabled);
 QW_PDF_RASTER_LOCAL int qw_glyph_cache_enabled(void);
+QW_PDF_RASTER_LOCAL void qw_glyph_cache_set_budget(size_t bytes);
 QW_PDF_RASTER_LOCAL void qw_glyph_cache_stats(QwGlyphCacheStats *out);
 QW_PDF_RASTER_LOCAL void qw_glyph_cache_reset_stats(void);
 QW_PDF_RASTER_LOCAL void qw_glyph_cache_release(void);
+QW_PDF_RASTER_LOCAL int qw_image_decode_acquire(
+    const QwPdfViewDoc *doc, const QwPdfRenderImageEntry *entry,
+    RasterDecodedImage *out_image);
+QW_PDF_RASTER_LOCAL void qw_image_decode_release(RasterDecodedImage *image);
+QW_PDF_RASTER_LOCAL void qw_image_cache_set_enabled(int enabled);
+QW_PDF_RASTER_LOCAL int qw_image_cache_enabled(void);
+QW_PDF_RASTER_LOCAL void qw_image_cache_set_budget(size_t bytes);
+QW_PDF_RASTER_LOCAL void qw_image_cache_set_document_bound(int enabled);
+QW_PDF_RASTER_LOCAL void qw_image_cache_reset_stats(void);
+QW_PDF_RASTER_LOCAL void qw_image_cache_stats(QwImageDecodeStats *out);
+QW_PDF_RASTER_LOCAL void qw_image_cache_release(void);
+#ifdef QUIREWISE_PDF_USE_GRAPHICS
+struct QwPdfGraphicsOutlineCache;
+QW_PDF_RASTER_LOCAL void qw_glyph_outline_cache_init(
+    RasterCtx *ctx, struct QwPdfGraphicsOutlineCache *cache);
+struct QgrDisplayList;
+typedef struct QwRasterGraphicsStats {
+    uint64_t attempts;
+    uint64_t accepted;
+    uint64_t fallbacks;
+    size_t commands;
+    size_t images;
+    size_t borrowed_images;
+    int enabled;
+} QwRasterGraphicsStats;
+
+QW_PDF_RASTER_LOCAL QwStatus qw_raster_graphics_attempt(
+    RasterCtx *ctx, const QwPdfDisplayList *pdf);
+QW_PDF_RASTER_LOCAL void qw_raster_graphics_set_enabled(int enabled);
+QW_PDF_RASTER_LOCAL void qw_raster_graphics_set_text_enabled(int enabled);
+QW_PDF_RASTER_LOCAL void qw_raster_graphics_reset_stats(void);
+QW_PDF_RASTER_LOCAL void qw_raster_graphics_stats(QwRasterGraphicsStats *out);
+/* Wrap an existing page RasterCtx for one generic Render replay. The wrapper
+ * owns only its temporary image views; detach writes the mutated RasterCtx
+ * back and never releases caller-owned pixels/scratch. */
+QW_PDF_RASTER_LOCAL QwStatus qw_raster_render_backend_attach(
+    RasterCtx *raster, const struct QgrDisplayList *graphics,
+    void **out_ctx);
+QW_PDF_RASTER_LOCAL void qw_raster_render_backend_detach(void *ctx);
+#endif
 QW_PDF_RASTER_LOCAL int qw_glyph_placement(
     RasterCtx *ctx, const QwPdfRenderOp *op,
     const QwPdfRenderFontEntry *font, const QwPdfRenderGlyph *glyph,
@@ -187,6 +285,17 @@ QW_PDF_RASTER_LOCAL void qw_raster_glyph_path(
     RasterCtx *ctx, const QwPdfRenderOp *op, const QwPdfRenderFontEntry *font,
     const QwPdfRenderGlyph *glyph, double origin_x, double size,
     int paint_stroke);
+/* Generic glyph-run cache parity: same Coverage slots/keys as legacy layout
+ * text when the producer supplies the resolved font program identity. */
+QW_PDF_RASTER_LOCAL int qw_generic_glyph_placement(
+    RasterCtx *ctx, const QwPdfRenderMatrix *combined, uint64_t font_hash,
+    size_t font_size, uint32_t gid, uint32_t advance_1000,
+    double stroke, GlyphPlacement *pos);
+QW_PDF_RASTER_LOCAL void qw_glyph_apply_cached(RasterCtx *ctx,
+                                               RasterBounds bounds,
+                                               const double *rgb, double alpha);
+QW_PDF_RASTER_LOCAL void qw_glyph_text_clip_begin(RasterCtx *ctx);
+QW_PDF_RASTER_LOCAL void qw_glyph_text_clip_finish(RasterCtx *ctx);
 
 /* Colour and blend helpers shared by the path, paint and group units. */
 QW_PDF_RASTER_LOCAL uint8_t qw_raster_channel(double value);

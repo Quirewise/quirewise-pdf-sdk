@@ -98,6 +98,110 @@ be uploaded as a texture or written as PNG by a host.
 `qw_pdf_view_close()` 单独释放，也不受文档 `max_memory` 的 1/16 限制；若需要
 按 view 句柄的生命周期释放，需在公开 view 契约中提供接口。
 
+调用方可通过公开的 `qw_pdf_raster_glyph_cache_set_enabled`、`..._enabled`、
+`..._set_budget`、`..._clear`、`..._reset_stats` 与 `..._stats`（结构
+`QwPdfRasterGlyphCacheStats`，调用前设 `struct_size`）控制当前线程的字形缓存
+开关/预算、清空并读取轮廓/掩码条目数、字节、解析/构建、命中/未命中、替换、
+淘汰、清空、文档切换与预算拒绝计数。预算默认 4 MiB，`set_budget(0)` 恢复默认，
+其他值立即生效；缩小预算会立即按槽位顺序淘汰已缓存块（低于存储开销的预算会让
+后续存储按预算拒绝计数，渲染继续）。`reset_stats` 只清计数，保留开关、预算与
+条目；这些函数只影响调用线程，不改变渲染像素，也不改变上述随另一文档释放或
+线程退出的生命周期。
+
+## 解码图像缓存
+
+JPEG、JP2 与 JBIG2 的像素解码按线程缓存，供 `IMAGE` 绘制复用。缓存的键是
+codec 类型、声明宽高和压缩字节的精确比较（FNV 仅作查找提示），不保存
+PDF/view/显示列表指针，也不按资源名或对象号推断内容；因此同一线程重建
+显示列表或重复渲染页面仍可命中，不同文档只有压缩字节与解释尺寸完全相同时
+才共享。JP2 的 RGBA/RGB/灰度结果、JBIG2 的行字节与位图长度随条目保存；
+`/Decode`、`/SMask`、翻转、CTM、裁剪、透明度和混合仍在每次绘制时应用。
+
+每线程默认预算 **16 MiB**，计入压缩字节副本与解码后像素；超预算时按最近
+最少使用淘汰旧条目。单个结果本身超过预算时不写入缓存，该次绘制仍使用由调用
+释放的临时结果，像素不变；取消在开始绘制前返回时不解码、不写缓存。缓存随
+线程退出释放。调用方可通过公开的 `qw_pdf_raster_image_cache_set_enabled`、
+`..._enabled`、`..._set_budget`、`..._set_document_bound`、`..._clear`、
+`..._reset_stats` 与 `..._stats`（结构 `QwPdfRasterImageCacheStats`，调用前设
+`struct_size`）控制当前线程的开关/预算/文档作用域/清空并读取命中、解码次数、
+活动条目与字节、淘汰、预算拒绝及文档变更计数；这些函数只影响调用线程，零预算
+恢复 16 MiB 默认值，缩小预算立即按 LRU 淘汰，`reset_stats` 保留开关、预算与
+文档作用域。默认按压缩字节内容寻址、可跨文档复用；`set_document_bound(1)`
+开启文档作用域：条目只属于存入它的文档，调用线程渲染另一文档，或观察到该文档
+句柄/页数/arena 增长/锁状态变化时丢弃全部条目并计 `document_changes`（与字形
+缓存相同的观察口径）；切换该模式会清空当前线程条目。它不是 Image SDK 的跨格式
+解码结果缓存，也不处理多帧选择或跨线程共享。
+
+## 可选 Graphics 显示列表消费
+
+当 `QUIREWISE_PDF_SDK_USE_GRAPHICS=ON` 时，raster 会在旧 PDF op 执行器之前
+尝试把 `QwPdfDisplayList` 翻译为独立 `Quirewise::Graphics` 的 `QgrDisplayList`
+并冻结，再由 `pdf_raster_graphics.c` 按解析命令回放现有 RasterCtx 绘制原语。
+翻译在写像素前整体完成；含 TEXT、图案资源、未知混合、状态不平衡、超过
+16 层软遮罩或超过 8 层透明组的页面返回不支持，由旧执行器完整处理。支持子集
+为实色路径/描边、裁剪/结束路径、线宽/颜色/alpha、16 种可分离混合、轴向/径向
+渐变资源、Gouraud 网格资源、最多 16 层嵌套软遮罩作用域、最多 8 层嵌套透明组
+作用域（isolated/knockout，组起始时的 alpha/stroke alpha/blend 随命令快照，
+组合成时沿用旧执行器语义）、SAVE/RESTORE 与图像；Graphics
+列表的 SAVE/RESTORE 作用域标记让裁剪状态保持旧语义。
+转换实现位于 `render/src/pdf_render_graphics_adapter.c`，由 Render 在
+`QUIREWISE_PDF_SDK_USE_GRAPHICS=ON` 时编入库并公开为
+`qw_pdf_display_list_to_graphics()`（公开头 `quirewise/pdf_render/pdf_render_graphics.h`，
+另有页级 `qw_pdf_render_page_to_graphics()`）；Raster 路由与桥接测试共用这一
+公开入口。Raster 传借用图像策略（零载荷复制），桥接测试用深拷贝策略验证独立
+所有权。
+
+此路线是生产代码的架构接线，不是性能优化：每个 PDF 图像条目通过
+`qgr_display_list_add_image_borrowed()` 借用原显示列表的载荷/遮罩/媒体类型，
+不额外复制像素缓冲；借用只在临时 Graphics 列表存在期间有效，销毁后原 PDF
+列表才释放。`ops_applied`/`ops_skipped` 保持旧执行器计数语义（软遮罩内部 op
+和 END 不计入外层 applied）。未测整页墙钟/峰值内存，默认 OFF
+构建不编译该路线。私有测试可切换开关并读取接受/回退/命令/图像/借用资源计数；
+`pdf_raster_graphics_test` 在 24 个支持夹具上验证像素与计数相同（含 multiply
+混合、axial/radial 渐变、Gouraud 网格、嵌套软遮罩与透明组/嵌套透明组；
+5 个图像夹具各借用 1 个资源），在 5 个不支持夹具上验证回退与相同输出
+（文本、图案、depth17 软遮罩、循环软遮罩、depth9 透明组）。
+
+同一 Graphics 回放还公开为独立消费者
+`qw_pdf_raster_graphics_display(graphics, target, out_image)`（头
+`quirewise/pdf_raster/pdf_raster_graphics.h`，仅 `QUIREWISE_PDF_SDK_USE_GRAPHICS=ON`
+构建导出）。它不接收 PDF view/document/display list：调用者用
+`QwPdfRasterGraphicsTarget` 给设备宽高、scale、origin_x/origin_y（
+`device_x=(x-origin_x)*scale`, `device_y=(origin_y-y)*scale`）、背景与
+像素预算；支持同一命令子集，返回 top-down 预乘 RGBA8 与 malloc 所有的像素
+（透明背景上 50% 红为约 `128,0,0,128`）。
+未完成列表、无效目标、超预算、未支持命令/状态均先拒绝并把输出清零，
+不返回部分像素；成功输出在源 Graphics 列表/资源销毁后仍归调用者所有。
+该入口不伪装成完整 Layout/字体生产者，也不把 PDF 私有指针带入 Graphics；
+现有 PDF 路由仍走同一回放实现与旧执行器回退。
+`pdf_raster_graphics_png_source_test` 另用 Quirewise::Png 解码真实 24×16 PNG
+页，把 RGB 样本借入同一个 `QgrDisplayList` 类型，再经该公共入口 1:1 渲染；
+384 个 RGBA 像素与解码页完全一致，证明 PDF 之外的第二个真实栅格页面来源
+可复用同一 Graphics→Raster 消费者（不等于 Render 自有调度或性能签出）。
+
+`Quirewise::Render` 现提供格式无关的同一调度入口 `qwrender_graphics`：Render
+负责命令顺序、延迟裁剪、软遮罩递归与作用域预检，Raster 后端只做像素原语。
+Graphics ON 时 Raster 公开 `qw_pdf_raster_graphics_backend()`，调用方先
+`qwrender_backend_register(...)`，再把 PDF 与 PNG 冻结的 `QgrDisplayList`
+交给同一入口；`QwRenderFrame` 记录 `backend=raster`、dispatch id，
+`QwRenderStats` 记录实际后端调用次数。断开后端后该入口返回
+`ERR_BACKEND_UNAVAILABLE` 并清零输出，不返回旧帧。该库位于独立
+`quirewise-render` 包，不链接 PDF/View/Font；Raster 对 Render/Graphics 的边
+是单向的，Direct `qw_pdf_raster_graphics_display` 仅作兼容对照。
+`pdf_raster_graphics_render_dispatch_test` 在 CTest 中复核 PDF 整页/旋转/
+软遮罩/渐变/网格/透明组与真实 PNG 的逐字节差分，并覆盖断开与重连。
+Graphics ON 的 PDF 页产品路由也已把既有 `RasterCtx` 经后端私有
+attach/detach 借给 `qwrender_graphics_existing()`，accepted 页由
+Quirewise::Render 调度；文本/图案页在转换阶段 fail-closed，不进入该调度，
+由旧 CPU 执行器整页回退并计 observable fallback。
+
+公开的 `QwPdfRasterGraphicsStats` / `qw_pdf_raster_graphics_stats_get()` /
+`qw_pdf_raster_graphics_reset_stats()` 观察 PDF 页的 Graphics 路由：接受的页
+增加 accepted/commands/images，文本（`clip-runs.pdf`、`glyph-long.pdf`）与
+图案（`ocg-pattern.pdf`）转换被拒后整页回退旧 CPU 执行器，观察到一个
+fallback、零 accepted 工作且输出完整非截断页，不产生半成品帧；它们不是
+通用 Render 的文本/图案回放能力。
+
 ## 缩略图
 
 `qw_pdf_raster_thumbnail(doc, page, max_w, max_h, options, &image)` 按最大边

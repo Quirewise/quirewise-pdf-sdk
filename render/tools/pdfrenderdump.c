@@ -6,16 +6,6 @@
 
 #include "quirewise/pdf_render/pdf_render.h"
 
-static uint64_t qw_fnv1a(const uint8_t *data, size_t size) {
-    uint64_t hash = 1469598103934665603ull;
-    size_t i;
-    for (i = 0u; i < size; ++i) {
-        hash ^= data[i];
-        hash *= 1099511628211ull;
-    }
-    return hash;
-}
-
 static void print_ctm(const QwPdfRenderMatrix *matrix) {
     printf("ctm=%.6g,%.6g,%.6g,%.6g,%.6g,%.6g", matrix->a, matrix->b,
            matrix->c, matrix->d, matrix->e, matrix->f);

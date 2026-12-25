@@ -1,4 +1,8 @@
-﻿# Changelog
+# Changelog
+
+## 0.65.0
+
+Control per-thread image and glyph cache budgets and collect hit, eviction and memory statistics from C. Decoded JPEG, JP2 and JBIG2 images can be reused by content or confined to a document. The optional Graphics replay path is disabled by default.
 
 ## 0.56.0 - 2026-12-11
 

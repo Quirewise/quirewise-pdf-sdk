@@ -59,6 +59,32 @@ typedef struct QwPdfGraphicsState {
     int text_render_mode;
 } QwPdfGraphicsState;
 
+/*
+ * One reusable image-table entry in a single page display list. The key is
+ * the parsed document-object identity plus every parameter that changes the
+ * entry's interpretation. Resource names and payload equality are never
+ * part of this key, so shadowing resources and distinct same-pixel objects
+ * cannot alias. This table is interpreter-owned scratch, not public ABI.
+ */
+typedef struct QwPdfImageResourceUse {
+    uint64_t object_number;
+    uint64_t generation;
+    uint32_t image_index;
+    uint32_t width;
+    uint32_t height;
+    int bits_per_component;
+    int color_components;
+    int flip_x;
+    int flip_y;
+    int has_decode;
+    double decode[6];
+    size_t size;
+    int has_mask;
+    size_t mask_size;
+    uint32_t mask_width;
+    uint32_t mask_height;
+} QwPdfImageResourceUse;
+
 typedef struct QwPdfInterpreter {
     QwPdfGraphicsState state;
     QwPdfGraphicsState stack[QW_PDF_MAX_DEPTH];
@@ -97,6 +123,9 @@ typedef struct QwPdfInterpreter {
     QwPdfRenderImageEntry *images;
     size_t image_count;
     size_t image_capacity;
+    QwPdfImageResourceUse *image_uses;
+    size_t image_use_count;
+    size_t image_use_capacity;
     QwPdfRenderFontEntry *fonts;
     size_t font_count;
     QwPdfRenderGlyph *glyphs;

@@ -961,7 +961,14 @@ static void test_vertical_layout_semantics(void) {
     }
 }
 
+#ifdef QUIREWISE_PDF_USE_GRAPHICS
+#include "../src/pdf_raster_private.h"
+#endif
+
 int main(void) {
+#ifdef QUIREWISE_PDF_USE_GRAPHICS
+    if (getenv("QW_TEST_GRAPHICS_TEXT")) qw_raster_graphics_set_text_enabled(1);
+#endif
     test_scales_and_bands();
     test_layout_object();
     test_diagnostics_matrix();

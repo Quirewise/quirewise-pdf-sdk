@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.65.0
+
+Reuse indirect image resources in display lists. An optional Graphics adapter converts supported lists for replay. Unsupported operations can require the original PDF rendering path. The adapter is disabled by default.
+
 ## 0.40.0 - 2026-12-11
 
 - Golden dump no longer prints the image payload hash: identical bytes

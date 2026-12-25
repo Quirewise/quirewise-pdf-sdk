@@ -8,6 +8,25 @@ project(QuirewisePdfSdk VERSION ${QUIREWISE_PDF_SDK_VERSION} LANGUAGES C)
 # see their CTestTestfile.cmake entries.
 include(CTest)
 
+option(QUIREWISE_PDF_SDK_USE_COLOR
+       "Use the standalone Quirewise::Color library in view/render/raster" OFF)
+set(QUIREWISE_COLOR_SOURCE_DIR "" CACHE PATH
+    "quirewise-color source tree used when QUIREWISE_PDF_SDK_USE_COLOR is ON")
+option(QUIREWISE_PDF_SDK_USE_RASTER
+       "Use the standalone Quirewise::Raster generic device sampler in raster" OFF)
+set(QUIREWISE_RASTER_SOURCE_DIR "" CACHE PATH
+    "quirewise-raster source tree used when QUIREWISE_PDF_SDK_USE_RASTER is ON")
+option(QUIREWISE_PDF_SDK_USE_GRAPHICS
+       "Use standalone Quirewise::Graphics for gradient ramp/shading parameters" OFF)
+set(QUIREWISE_GRAPHICS_SOURCE_DIR "" CACHE PATH
+    "quirewise-graphics source tree used when QUIREWISE_PDF_SDK_USE_GRAPHICS is ON")
+set(QUIREWISE_RENDER_SOURCE_DIR "" CACHE PATH
+    "quirewise-render source tree used when QUIREWISE_PDF_SDK_USE_GRAPHICS is ON")
+option(QUIREWISE_PDF_SDK_USE_UNICODE
+       "Use Quirewise::Unicode NFKC case folding for view search normalization" OFF)
+set(QUIREWISE_UNICODE_SOURCE_DIR "" CACHE PATH
+    "quirewise-unicode source tree used when QUIREWISE_PDF_SDK_USE_UNICODE is ON")
+
 # Quirewise PDF SDK: the application-facing PDF stack.
 #
 #   pdf  ->  view  ->  render  ->  raster

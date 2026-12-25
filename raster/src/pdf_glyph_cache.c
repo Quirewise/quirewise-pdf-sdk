@@ -27,6 +27,9 @@
 #endif
 
 #include "pdf_raster_private.h"
+#ifdef QUIREWISE_PDF_USE_GRAPHICS
+#include "quirewise/pdf_render/pdf_render_graphics.h"
+#endif
 
 #define GLYPH_SLOTS 1024u
 #define HALF_SLOTS (GLYPH_SLOTS / 2u)
@@ -55,6 +58,7 @@ typedef struct Coverage {
 typedef struct GlyphBlock {
     void *data;
     size_t size;
+    int normalized;
 } GlyphBlock;
 
 typedef struct GlyphFontHash {
@@ -90,10 +94,16 @@ typedef struct GlyphCounters {
     uint64_t doc_changes;
     uint64_t budget_denials;
     uint64_t next_token;
+    size_t budget; /* 0 restores GLYPH_CACHE_BUDGET */
     int disabled;
 } GlyphCounters;
 
 static QW_RASTER_TLS GlyphCounters qw_glyph_counters;
+
+static size_t glyph_cache_budget(void) {
+    return qw_glyph_counters.budget != 0u ? qw_glyph_counters.budget
+                                          : (size_t)GLYPH_CACHE_BUDGET;
+}
 
 /* A cheap content sample (first, middle and last bytes) used only to reject a
  * stale memoised fingerprint if a freed font program's address is reused by a
@@ -273,12 +283,37 @@ QW_PDF_RASTER_LOCAL int qw_glyph_cache_enabled(void) {
     return !qw_glyph_counters.disabled;
 }
 
+QW_PDF_RASTER_LOCAL void qw_glyph_cache_set_budget(size_t bytes) {
+    GlyphStore *store;
+    size_t i;
+    size_t budget;
+    qw_glyph_counters.budget = bytes;
+    budget = glyph_cache_budget();
+    store = glyph_tls_store_get();
+    if (store == NULL)
+        return;
+    for (i = 0u; i < GLYPH_SLOTS; ++i) {
+        GlyphBlock *slot;
+        if (sizeof(*store) + store->bytes <= budget)
+            break;
+        slot = &store->blocks[i];
+        if (slot->data == NULL)
+            continue;
+        free(slot->data);
+        store->bytes -= slot->size;
+        *slot = (GlyphBlock){0};
+        ++qw_glyph_counters.evictions;
+    }
+}
+
 QW_PDF_RASTER_LOCAL void qw_glyph_cache_reset_stats(void) {
     int disabled = qw_glyph_counters.disabled;
     uint64_t token = qw_glyph_counters.next_token;
+    size_t budget = qw_glyph_counters.budget;
     memset(&qw_glyph_counters, 0, sizeof(qw_glyph_counters));
     qw_glyph_counters.disabled = disabled;
     qw_glyph_counters.next_token = token;
+    qw_glyph_counters.budget = budget;
 }
 
 QW_PDF_RASTER_LOCAL void qw_glyph_cache_stats(QwGlyphCacheStats *out) {
@@ -300,7 +335,7 @@ QW_PDF_RASTER_LOCAL void qw_glyph_cache_stats(QwGlyphCacheStats *out) {
     out->doc_changes = qw_glyph_counters.doc_changes;
     out->budget_denials = qw_glyph_counters.budget_denials;
     out->enabled = qw_glyph_counters.disabled ? 0 : 1;
-    out->budget = GLYPH_CACHE_BUDGET;
+    out->budget = glyph_cache_budget();
     if (store != NULL) {
         out->doc_token = store->token;
         out->bytes = store->bytes;
@@ -324,15 +359,16 @@ static void *glyph_store_get(const QwPdfViewDoc *doc, size_t index,
     GlyphStore *store;
     GlyphBlock *slot;
     void *data;
+    size_t budget;
     if (doc == NULL || index >= GLYPH_SLOTS || bytes > GLYPH_BLOCK_MAX)
         return NULL;
     store = glyph_store_ensure(doc);
     if (store == NULL)
         return NULL;
     slot = &store->blocks[index];
-    if (!bytes) return slot->data;
-    if (sizeof(*store) + store->bytes - slot->size + bytes >
-        GLYPH_CACHE_BUDGET) {
+    if (!bytes) return slot->normalized ? NULL : slot->data;
+    budget = glyph_cache_budget();
+    if (sizeof(*store) + store->bytes - slot->size + bytes > budget) {
         /* Discard old entries in cyclic order. Leave the requested block
          * intact until its replacement has been allocated. */
         size_t i;
@@ -345,11 +381,11 @@ static void *glyph_store_get(const QwPdfViewDoc *doc, size_t index,
             *old = (GlyphBlock){0};
             ++qw_glyph_counters.evictions;
             if (sizeof(*store) + store->bytes - slot->size + bytes <=
-                GLYPH_CACHE_BUDGET)
+                budget)
                 break;
         }
         if (sizeof(*store) + store->bytes - slot->size + bytes >
-            GLYPH_CACHE_BUDGET) {
+            budget) {
             ++qw_glyph_counters.budget_denials;
             return NULL;
         }
@@ -357,10 +393,79 @@ static void *glyph_store_get(const QwPdfViewDoc *doc, size_t index,
     data = realloc(slot->data, bytes);
     if (!data) return NULL;
     store->bytes = store->bytes - slot->size + bytes;
+    slot->normalized = 0;
     slot->data = data;
     slot->size = bytes;
     return data;
 }
+
+#ifdef QUIREWISE_PDF_USE_GRAPHICS
+/* Normalized outlines occupy the same budget and outline slots as legacy
+ * paths. They are independent of placement, scale, stroke and subpixel phase.
+ * Keep the two payload layouts disjoint even on an exact slot collision. */
+typedef struct GenericOutline {
+    uint64_t font;
+    size_t bytes;
+    uint32_t gid;
+    size_t count;
+    QgrGlyphSegment segments[];
+} GenericOutline;
+
+static size_t generic_slot(uint64_t font, uint32_t gid) {
+    return (size_t)((font ^ (font >> 32) ^ gid) % HALF_SLOTS);
+}
+
+static const QgrGlyphSegment *generic_lookup(void *user, uint64_t font,
+                                            size_t bytes, uint32_t gid,
+                                            size_t *count) {
+    RasterCtx *ctx = (RasterCtx *)user;
+    GlyphStore *store = glyph_store_ensure(ctx->doc);
+    size_t slot = generic_slot(font, gid);
+    if (store && store->blocks[slot].normalized) {
+        const GenericOutline *o = store->blocks[slot].data;
+        if (o && o->font == font && o->bytes == bytes && o->gid == gid) {
+            ++qw_glyph_counters.outline_hits;
+            *count = o->count;
+            return o->segments;
+        }
+    }
+    /* The adapter decodes the font immediately on a miss. */
+    ++qw_glyph_counters.outline_misses;
+    ++qw_glyph_counters.outline_parses;
+    return NULL;
+}
+
+static void generic_store(void *user, uint64_t font, size_t bytes, uint32_t gid,
+                          const QgrGlyphSegment *segments, size_t count) {
+    RasterCtx *ctx = (RasterCtx *)user;
+    size_t slot = generic_slot(font, gid);
+    GlyphStore *store;
+    GenericOutline *o;
+    int replaced;
+    if (ctx->oom || qw_raster_cancelled(ctx) ||
+        count > (GLYPH_BLOCK_MAX - sizeof(*o)) / sizeof(*segments)) return;
+    store = glyph_store_ensure(ctx->doc);
+    if (!store) return;
+    replaced = store->blocks[slot].data != NULL;
+    o = glyph_store_get(ctx->doc, slot, sizeof(*o) + count * sizeof(*segments));
+    if (!o) return;
+    store->blocks[slot].normalized = 1;
+    if (replaced) ++qw_glyph_counters.outline_replacements;
+    o->font = font;
+    o->bytes = bytes;
+    o->gid = gid;
+    o->count = count;
+    if (count) memcpy(o->segments, segments, count * sizeof(*segments));
+}
+
+QW_PDF_RASTER_LOCAL void qw_glyph_outline_cache_init(
+    RasterCtx *ctx, QwPdfGraphicsOutlineCache *cache) {
+    cache->struct_size = sizeof(*cache);
+    cache->user = ctx;
+    cache->lookup = generic_lookup;
+    cache->store = generic_store;
+}
+#endif
 
 /* FNV-1a of the font program bytes plus interpretation flags. Identical font
  * bytes reuse entries across pages and documents; different streams miss. */
@@ -470,6 +575,40 @@ QW_PDF_RASTER_LOCAL int qw_glyph_placement(
                           font->size, glyph->gid, size, ctx->scale,
                           {tm->a, tm->b, tm->c, tm->d},
                           {m->a, m->b, m->c, m->d},
+                          x - pos->x, y - pos->y, stroke, pos->hint};
+    pos->slot = (size_t)(glyph_key_hash(&pos->key) % HALF_SLOTS);
+    return 1;
+}
+
+/* Generic glyph commands carry resolved outlines and a program fingerprint
+ * instead of raw font tables. Use the same Coverage slots, key layout and
+ * document token as layout text so hits are shared across both executors. */
+QW_PDF_RASTER_LOCAL int qw_generic_glyph_placement(
+    RasterCtx *ctx, const QwPdfRenderMatrix *combined, uint64_t font_hash,
+    size_t font_size, uint32_t gid, uint32_t advance_1000,
+    double stroke, GlyphPlacement *pos) {
+    GlyphStore *store;
+    double x, y, ppem;
+    if (ctx == NULL || ctx->doc == NULL || combined == NULL || pos == NULL ||
+        font_hash == 0u || font_size == 0u || gid == 0u)
+        return 0;
+    store = glyph_store_ensure(ctx->doc);
+    qw_raster_point(ctx, combined, 0.0, 0.0, &x, &y);
+    if (!(fabs(x) < 1e8 && fabs(y) < 1e8)) return 0;
+    memset(pos, 0, sizeof(*pos));
+    pos->x = (int)floor(x);
+    pos->y = (int)floor(y);
+    ppem = fabs(combined->d * ctx->scale);
+    if (stroke < 0.0 && advance_1000 >= 900u && advance_1000 <= 1100u &&
+        ppem >= 6.0 && ppem < 21.0 &&
+        fabs(combined->a) > 0.75 * fabs(combined->d) &&
+        fabs(combined->a) < 1.25 * fabs(combined->d) &&
+        combined->b == 0.0 && combined->c == 0.0)
+        pos->hint = fmin(1.0, (21.0 - ppem) / 8.0);
+    pos->key = (GlyphKey){font_hash, store != NULL ? store->token : 0u,
+                          font_size, gid, 1.0, ctx->scale,
+                          {combined->a, combined->b, combined->c, combined->d},
+                          {1.0, 0.0, 0.0, 1.0},
                           x - pos->x, y - pos->y, stroke, pos->hint};
     pos->slot = (size_t)(glyph_key_hash(&pos->key) % HALF_SLOTS);
     return 1;
@@ -657,4 +796,57 @@ QW_PDF_RASTER_LOCAL void qw_glyph_hint(RasterCtx *ctx, const QwPdfRenderMatrix *
         for (int i = 0; i < 256; ++i)
             ctx->gamma[i] = (uint8_t)(255.0 * pow(i / 255.0, 1.0 - 0.18 * strength) + 0.5);
     }
+}
+
+/* ---- Public glyph-cache controls and statistics ------------------------ */
+
+void qw_pdf_raster_glyph_cache_set_enabled(int enabled) {
+    qw_glyph_cache_set_enabled(enabled ? 1 : 0);
+}
+
+int qw_pdf_raster_glyph_cache_enabled(void) {
+    return qw_glyph_cache_enabled();
+}
+
+void qw_pdf_raster_glyph_cache_set_budget(size_t bytes) {
+    qw_glyph_cache_set_budget(bytes);
+}
+
+void qw_pdf_raster_glyph_cache_clear(void) {
+    qw_glyph_cache_release();
+}
+
+void qw_pdf_raster_glyph_cache_reset_stats(void) {
+    qw_glyph_cache_reset_stats();
+}
+
+QwStatus qw_pdf_raster_glyph_cache_stats(
+    QwPdfRasterGlyphCacheStats *out) {
+    QwGlyphCacheStats internal;
+    if (out == NULL || out->struct_size != sizeof(*out)) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    memset(&internal, 0, sizeof(internal));
+    qw_glyph_cache_stats(&internal);
+    memset(out, 0, sizeof(*out));
+    out->struct_size = sizeof(*out);
+    out->enabled = internal.enabled;
+    out->budget_bytes = internal.budget;
+    out->used_bytes = internal.bytes;
+    out->occupied_bytes = internal.occupied_bytes;
+    out->outline_entries = internal.outline_entries;
+    out->mask_entries = internal.mask_entries;
+    out->outline_hits = internal.outline_hits;
+    out->outline_misses = internal.outline_misses;
+    out->outline_parses = internal.outline_parses;
+    out->mask_hits = internal.mask_hits;
+    out->mask_misses = internal.mask_misses;
+    out->mask_builds = internal.mask_builds;
+    out->evictions = internal.evictions;
+    out->outline_replacements = internal.outline_replacements;
+    out->mask_replacements = internal.mask_replacements;
+    out->clears = internal.clears;
+    out->document_changes = internal.doc_changes;
+    out->budget_denials = internal.budget_denials;
+    return QW_STATUS_OK;
 }

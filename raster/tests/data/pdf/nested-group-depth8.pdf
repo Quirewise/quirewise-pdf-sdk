@@ -1,0 +1,89 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Resources << /XObject << /Fm1 5 0 R /Fm2 6 0 R /Fm3 7 0 R /Fm4 8 0 R /Fm5 9 0 R /Fm6 10 0 R /Fm7 11 0 R /Fm8 12 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 33 >>
+stream
+0 0 1 rg 0 0 100 60 re f /Fm1 Do
+endstream
+endobj
+5 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 100 60] /Group << /S /Transparency /I true /K false >> /Resources << /ExtGState << /GS 13 0 R >> /XObject << /Fm2 6 0 R >> >> /Length 49 >>
+stream
+/GS gs 0.23 0.35 0.85 rg 5 10 45 32 re f /Fm2 Do
+endstream
+endobj
+6 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 100 60] /Group << /S /Transparency /I true /K false >> /Resources << /ExtGState << /GS 13 0 R >> /XObject << /Fm3 7 0 R >> >> /Length 50 >>
+stream
+/GS gs 0.31 0.35 0.80 rg 13 10 45 32 re f /Fm3 Do
+endstream
+endobj
+7 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 100 60] /Group << /S /Transparency /I true /K false >> /Resources << /ExtGState << /GS 13 0 R >> /XObject << /Fm4 8 0 R >> >> /Length 50 >>
+stream
+/GS gs 0.39 0.35 0.75 rg 21 10 45 32 re f /Fm4 Do
+endstream
+endobj
+8 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 100 60] /Group << /S /Transparency /I true /K false >> /Resources << /ExtGState << /GS 13 0 R >> /XObject << /Fm5 9 0 R >> >> /Length 50 >>
+stream
+/GS gs 0.47 0.35 0.70 rg 29 10 45 32 re f /Fm5 Do
+endstream
+endobj
+9 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 100 60] /Group << /S /Transparency /I true /K false >> /Resources << /ExtGState << /GS 13 0 R >> /XObject << /Fm6 10 0 R >> >> /Length 50 >>
+stream
+/GS gs 0.55 0.35 0.65 rg 37 10 45 32 re f /Fm6 Do
+endstream
+endobj
+10 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 100 60] /Group << /S /Transparency /I true /K false >> /Resources << /ExtGState << /GS 13 0 R >> /XObject << /Fm7 11 0 R >> >> /Length 50 >>
+stream
+/GS gs 0.63 0.35 0.60 rg 45 10 45 32 re f /Fm7 Do
+endstream
+endobj
+11 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 100 60] /Group << /S /Transparency /I true /K false >> /Resources << /ExtGState << /GS 13 0 R >> /XObject << /Fm8 12 0 R >> >> /Length 50 >>
+stream
+/GS gs 0.71 0.35 0.55 rg 53 10 45 32 re f /Fm8 Do
+endstream
+endobj
+12 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 100 60] /Group << /S /Transparency /I true /K false >> /Resources << /ExtGState << /GS 13 0 R >> >> /Length 42 >>
+stream
+/GS gs 0.79 0.35 0.50 rg 61 10 45 32 re f
+endstream
+endobj
+13 0 obj
+<< /Type /ExtGState /ca 0.6 >>
+endobj
+xref
+0 14
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000330 00000 n 
+0000000412 00000 n 
+0000000677 00000 n 
+0000000943 00000 n 
+0000001209 00000 n 
+0000001475 00000 n 
+0000001742 00000 n 
+0000002010 00000 n 
+0000002278 00000 n 
+0000002511 00000 n 
+trailer
+<< /Size 14 /Root 1 0 R >>
+startxref
+2558
+%%EOF

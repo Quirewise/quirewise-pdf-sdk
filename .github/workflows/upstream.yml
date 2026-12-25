@@ -67,6 +67,7 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
       - run: python native/tools/clone_quirewise.py
       - run: python native/tools/build_native.py
+      - run: python native/tools/release_notices.py dist/${{ matrix.file }}
       - name: Verify native ABI, text, orientation, typography and latency
         shell: bash
         run: |
@@ -124,7 +125,9 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: tested-${{ matrix.file }}
-          path: dist/${{ matrix.file }}
+          path: |
+            dist/${{ matrix.file }}
+            dist/NOTICES.txt
           if-no-files-found: error
   publish:
     needs: [discover, verify]
@@ -141,7 +144,7 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           pattern: tested-*
-          merge-multiple: true
+          merge-multiple: false
           path: dist
       - name: Publish exactly the two tested binaries from the locked commit
         env:
@@ -159,15 +162,16 @@ jobs:
             git commit -m "build(native): integrate verified Quirewise patches for $TAG"
           fi
           git tag "$TAG"
-          (cd dist && sha256sum quirewise.dll libquirewise.so > SHA256SUMS)
+          cmp dist/tested-quirewise.dll/NOTICES.txt dist/tested-libquirewise.so/NOTICES.txt
+          cp dist/tested-quirewise.dll/{quirewise.dll,NOTICES.txt} dist/
+          cp dist/tested-libquirewise.so/libquirewise.so dist/
+          (cd dist && sha256sum quirewise.dll libquirewise.so NOTICES.txt > SHA256SUMS)
           cat > notes.md <<EOF
           Windows and Linux x64 · ABI 3
 
-          This patch updates the [pinned Quirewise sources](https://github.com/$GITHUB_REPOSITORY/compare/$PREVIOUS...$TAG). Download the library for your platform and verify it against \`SHA256SUMS\`. Keep the Dart bindings on the same tag; ABI 2 binaries are rejected explicitly. See [docs/MIGRATION-ABI-3.md](docs/MIGRATION-ABI-3.md) and [bindings/dart/MIGRATION-0.65.md](bindings/dart/MIGRATION-0.65.md).
+          This patch updates the [pinned Quirewise sources](https://github.com/$GITHUB_REPOSITORY/compare/$PREVIOUS...$TAG). Download the library for your platform with its accompanying \`NOTICES.txt\` and verify both against \`SHA256SUMS\`. Keep the Dart bindings on the same tag; ABI 2 binaries are rejected explicitly. See [docs/MIGRATION-ABI-3.md](docs/MIGRATION-ABI-3.md) and [bindings/dart/MIGRATION-0.65.md](bindings/dart/MIGRATION-0.65.md).
 
-          本次补丁更新了 [Quirewise 依赖](https://github.com/$GITHUB_REPOSITORY/compare/$PREVIOUS...$TAG)。请选择对应平台的动态库，用 \`SHA256SUMS\` 核对文件，并使用相同标签的 Dart 绑定。
-
-          [Rendering and ABI checks · 渲染与接口验证]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          [Rendering and ABI checks]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
           EOF
           git push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG"
-          gh release create "$TAG" --verify-tag --latest=false --title "Quirewise PDF Native $TAG" --notes-file notes.md dist/quirewise.dll dist/libquirewise.so dist/SHA256SUMS
+          gh release create "$TAG" --verify-tag --latest=false --title "Quirewise PDF Native $TAG" --notes-file notes.md dist/quirewise.dll dist/libquirewise.so dist/NOTICES.txt dist/SHA256SUMS
