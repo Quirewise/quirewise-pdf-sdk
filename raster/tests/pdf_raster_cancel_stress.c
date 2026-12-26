@@ -281,7 +281,12 @@ static double cancel_in_progress(const QwPdfViewDoc *doc, size_t page,
         qw_pdf_view_op_release(op);
         return -1.0;
     }
+#if defined(__APPLE__)
+    /* Request cancellation during RUNNING, before a short render can end. */
+    sleep_ms(1);
+#else
     sleep_ms(10);
+#endif
     start = now_ms();
     accepted = qw_pdf_view_op_cancel(op);
     thread_join(thread);
@@ -300,6 +305,11 @@ static double cancel_in_progress(const QwPdfViewDoc *doc, size_t page,
                   state == QW_PDF_VIEW_OP_STATE_CANCELLED &&
                   status == QW_STATUS_ERR_CANCELLED,
               "cancelled op state/status");
+        /* Keep diagnostics reliable even if the worker finished too soon. */
+        if (worker.status == QW_STATUS_OK) {
+            qw_pdf_raster_image_free(&worker.image);
+            qw_pdf_display_list_free(&worker.list);
+        }
         qw_pdf_view_op_release(op);
         return latency;
     }

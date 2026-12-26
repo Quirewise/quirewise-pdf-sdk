@@ -536,6 +536,10 @@ static void run_inthing_cancel_case(const char *name, size_t page,
         return;
     }
     check(wait_for_waiting_state(op, 5000), "operation reaches RUNNING");
+#if defined(__APPLE__)
+    /* Short jobs can finish before a delayed request on Apple silicon. */
+    delay_ms = 1;
+#endif
     if (delay_ms > 0) {
         sleep_ms(delay_ms);
     }
@@ -581,6 +585,11 @@ static void run_inthing_cancel_case(const char *name, size_t page,
           "repeated cancel after cancellation is idempotent");
     check(qw_pdf_view_op_release(op) == QW_PDF_VIEW_RELEASE_DONE,
           "cancelled operation releases");
+
+    if (worker.status == QW_STATUS_OK) {
+        qw_pdf_raster_image_free(&worker.image);
+        qw_pdf_display_list_free(&worker.list);
+    }
 
     /* The same document is still usable afterwards: next page, then page 0. */
     {

@@ -844,6 +844,12 @@ if(BUILD_TESTING)
     set_tests_properties(quirewise_pdf_raster_cancel_stress PROPERTIES
         ENVIRONMENT "QW_PDF_RASTER_CANCEL_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/cancel"
         TIMEOUT 300)
+    if(APPLE)
+        # Darwin can keep freed pages resident until memory pressure.
+        # Disable deferred reclamation only in the RSS trend process.
+        set_property(TEST quirewise_pdf_raster_cancel_stress APPEND
+            PROPERTY ENVIRONMENT "MallocLargeCache=0")
+    endif()
 
     add_executable(quirewise_pdf_raster_type1_test tests/pdf_raster_type1_test.c)
     target_compile_features(quirewise_pdf_raster_type1_test PRIVATE c_std_11)
