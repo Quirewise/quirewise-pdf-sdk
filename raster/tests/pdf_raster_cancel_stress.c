@@ -281,12 +281,7 @@ static double cancel_in_progress(const QwPdfViewDoc *doc, size_t page,
         qw_pdf_view_op_release(op);
         return -1.0;
     }
-#if defined(__APPLE__)
-    /* Request cancellation during RUNNING, before a short render can end. */
-    sleep_ms(1);
-#else
     sleep_ms(10);
-#endif
     start = now_ms();
     accepted = qw_pdf_view_op_cancel(op);
     thread_join(thread);
@@ -512,6 +507,7 @@ int main(int argc, char **argv) {
     {
         long handles_end = sample_handles();
         sample_memory(&rss_end, &peak_end);
+        printf("operation failures before resource checks=%d\n", failures);
         printf("summary rounds=%d cancels=%d asan_build=%d "
                "avg_max_cancel_latency_ms=%.2f "
                "handles_start=%ld handles_end=%ld handle_delta=%ld "
