@@ -57,6 +57,15 @@ jobs:
         env:
           QW_PDF_RASTER_CANCEL_DATA_DIR: ${{ github.workspace }}/raster/tests/data/cancel
         run: build-components/raster/quirewise_pdf_raster_cancel_stress --rounds 300
+      - name: Inspect allocator behavior after a failed memory check
+        if: runner.os == 'macOS' && failure()
+        env:
+          QW_PDF_RASTER_CANCEL_DATA_DIR: ${{ github.workspace }}/raster/tests/data/cancel
+        run: |
+          probe=build-components/raster/quirewise_pdf_raster_cancel_stress
+          MallocLargeCache=0 "$probe" --rounds 30 || echo "Large cache control finished"
+          MallocNanoZone=0 "$probe" --rounds 30 || echo "Nano zone control finished"
+          leaks --atExit -- "$probe" --rounds 30
       - name: Verify the native ABI, rendering and user font selection
         run: |
           cmake -S native -B build-reader -DCMAKE_BUILD_TYPE=Release \

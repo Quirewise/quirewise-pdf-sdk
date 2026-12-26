@@ -25,6 +25,7 @@
 #include <unistd.h>
 #if defined(__APPLE__)
 #include "darwin_memory.h"
+#include <malloc/malloc.h>
 #endif
 #endif
 
@@ -124,6 +125,23 @@ static void sample_memory(long *rss_kb, long *peak_kb) {
         }
     }
 #elif defined(__APPLE__)
+    {
+        malloc_statistics_t stats = {0};
+        task_vm_info_data_t vm = {0};
+        mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+        malloc_zone_statistics(NULL, &stats);
+        if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm,
+                      &count) == KERN_SUCCESS) {
+            printf("darwin in_use_kb=%zu reserved_kb=%zu footprint_kb=%llu "
+                   "reusable_kb=%llu internal_kb=%llu compressed_kb=%llu\n",
+                   (size_t)stats.size_in_use / 1024u,
+                   (size_t)stats.size_allocated / 1024u,
+                   (unsigned long long)vm.phys_footprint / 1024u,
+                   (unsigned long long)vm.reusable / 1024u,
+                   (unsigned long long)vm.internal / 1024u,
+                   (unsigned long long)vm.compressed / 1024u);
+        }
+    }
     *rss_kb = darwin_resident_kb(peak_kb);
 #else
     {
