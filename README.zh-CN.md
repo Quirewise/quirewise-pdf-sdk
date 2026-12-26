@@ -69,7 +69,7 @@ find_package(QuirewisePdfRaster CONFIG REQUIRED)
 
 ## 共享库 ABI 3（`qwv`）
 
-SDK 0.65.0 的共享库是 **ABI 3**：Windows 产物 `quirewise.dll`，Linux 产物
+SDK 0.66.0 的共享库是 **ABI 3**：Windows 产物 `quirewise.dll`，Linux 产物
 `libquirewise.so`。调用方必须先用 `qwv_abi_version()` 确认返回 3；返回 2 的
 旧库必须明确拒绝，不探测旧符号、不自动降级。结构在读取或写入前校验
 `struct_size`、`abi_version` 与 `reserved`，ABI 2 结构分别以
@@ -174,14 +174,14 @@ cmake -S consumer -B consumer\build -G Ninja -DCMAKE_PREFIX_PATH=<prefix>
 `Quirewise::PdfRaster` 即可。消费者只用 `quirewise/pdf_raster/pdf_raster.h` 与
 `quirewise/pdf_view/pdf_view.h` 及其传递头文件；静态库清单见安装前缀
 `lib/cmake/QuirewisePdfRaster/QuirewisePdfRasterTargets.cmake`。C SDK 采用 Apache-2.0，
-原生锁固定的 11 个 Quirewise 依赖仍采用 MIT，嵌入的 Noto 字体采用 SIL OFL 1.1；`native/` 的共享 DLL 封装与工具
+原生锁固定的 11 个 Quirewise 依赖采用 Apache-2.0 并保留早期 MIT 声明，嵌入的 Noto 字体采用 SIL OFL 1.1；`native/` 的共享 DLL 封装与工具
 同为 Apache-2.0，历史 LumaLeaf MIT 声明保留在 `native/LICENSES/MIT.txt`。
 
 ## 版本与发布
 
 - `VERSION` / `version.cmake` 是唯一版本源；三个组件的 `project(... VERSION ...)`
   都取自它，不再各自 bump。
-- 源码与 Dart 绑定使用 v0.65.0，配套原生库使用 [native-v0.2.7](https://github.com/Quirewise/quirewise-pdf-sdk/releases/tag/native-v0.2.7)。请核对 SHA256SUMS，分发时保留 NOTICES.txt。
+- 源码与 Dart 绑定使用 v0.66.0，配套原生库使用 [native-v0.2.8](https://github.com/Quirewise/quirewise-pdf-sdk/releases/tag/native-v0.2.8)。请核对 SHA256SUMS，分发时保留 NOTICES.txt。
 - 历史：本仓库由 `quirewise-pdf-view`、`quirewise-pdf-render`、`quirewise-pdf-raster`
   三个仓库合并而成，三条历史都保留在 git 图里（`import ... under ...` 提交）。
 

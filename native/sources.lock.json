@@ -1,51 +1,51 @@
 {
   "schema": 1,
-  "updated": "2026-12-19",
+  "updated": "2026-12-26",
   "note": "Pinned Quirewise commits for the native build. CI clones exactly these; never builds floating main.",
   "repos": [
     {
       "name": "quirewise-types",
-      "commit": "52b043d2f327e4a27d031874bb3ed84442888943"
+      "commit": "1fd6726668754c5a03e19951185e716d090515b3"
     },
     {
       "name": "quirewise-core",
-      "commit": "f8874fb7601515e6373b5d01856ffeb84a0ec2da"
+      "commit": "8c26df73182608c0a1e4e1cf36b75c4819587a27"
     },
     {
       "name": "quirewise-charset",
-      "commit": "b5df2b72bf8f15269437662ffcce65ff44a26a03"
+      "commit": "ec3d7ef77e2011afba2e46572358e2249286cbf2"
     },
     {
       "name": "quirewise-crypto",
-      "commit": "c002a02902981433939713c72647324a4fda0fe7"
+      "commit": "3cbbbf1e43b6d725fec24e3aab2e9ae310f58898"
     },
     {
       "name": "quirewise-deflate",
-      "commit": "56851fdb7648d5a36e964542ca8c22f20ac9406b"
+      "commit": "7bb07b59c5f242ca9016fd125ed2494b1786a4ca"
     },
     {
       "name": "quirewise-png",
-      "commit": "7524bf20cc68799c6f2944bf82258c672f5a43eb"
+      "commit": "f2146517e9970b1d84444a2f62d5ed316fc455f2"
     },
     {
       "name": "quirewise-jpeg",
-      "commit": "ce4b92510dc9f87bc0f949a9975a641bd1e769f3"
+      "commit": "3745b341c2479fc7821022bced508b0304bf737f"
     },
     {
       "name": "quirewise-jp2",
-      "commit": "9264d355e1253f159d1ae540b3b124589ecfe838"
+      "commit": "220e2027cda1aeb3881426b8589644ee28095d02"
     },
     {
       "name": "quirewise-jbig2",
-      "commit": "f051643d9545a99fb7a293f07225c8bb8b0645a7"
+      "commit": "2a4b52069de3e71eb866134a09f1f565996831ef"
     },
     {
       "name": "quirewise-ccitt",
-      "commit": "e1a2dae2da46486e3a69a91d43ed44b607b105c7"
+      "commit": "a25deed2dd5d49a154c0942189903a04f174b924"
     },
     {
       "name": "quirewise-pdf",
-      "commit": "3ccee3b921326001771086cb5af226430304377a"
+      "commit": "f78d367cdd7bfe50323d21bf6c80843d7b2b56cc"
     }
   ]
 }

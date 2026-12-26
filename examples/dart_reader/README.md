@@ -65,6 +65,36 @@ Options:
 `stdout` is ASCII-only (library identity, steps, check counts, output paths);
 the report and images carry the document text.
 
+## Print one page on Windows
+
+Run the separate print command from this example directory on Windows x64
+with the local **Microsoft Print to PDF** queue enabled and `QUIREWISE_DLL`
+set to the ABI 3 library. Choose a new output file on a local fixed drive.
+
+```powershell
+dart run bin/print_page.dart ../../bindings/dart/test/fixtures/text/cjk-lines.pdf printed.pdf 0 144
+```
+
+The two optional numbers select the zero-based page and the raster resolution
+in dpi (defaults 0 and 144, range 1 to 600 dpi). For an encrypted input, set
+`QUIREWISE_PRINT_PASSWORD` in the process environment. The reader obtains a
+complete `PRINT` raster first, then submits that bitmap through Windows GDI
+to the named local PDF driver. It never selects the system default printer.
+The command reports the Windows job ID and output length after reopening
+the one-page PDF. Existing files are preserved. Printing flattens the page
+to pixels, so the printed PDF has no selectable text or interactive forms.
+
+The page is centered on the default paper. Oversized pages shrink to fit
+only for unrestricted sessions that allow print scaling. With reduced
+permission or `/PrintScaling /None`, a page too large for the printable area
+is rejected. Denied or unknown permissions and reduced-quality requests
+above 150 dpi fail before any job is submitted.
+
+To exercise the actual queue, run `dart test tool/windows_print_test.dart`.
+This explicit test prints two temporary files. It reopens the results and
+checks color placement, page orientation and the 150 dpi boundary. The
+standard cross-platform suite checks rejection paths without a printer.
+
 ## Test
 
 The suite uses the real shared library and real fixtures, and fails rather
@@ -93,10 +123,8 @@ and exercises the CLI entry point.
   every `PRINT` raster request at 150 dpi (`scale <= PrintPolicy.reducedQualityMaxScale`,
   `dpi = scale * 72`) and throws `QuirewiseReducedQualityPrintException` above
   that; 150 dpi itself is accepted and the owner/allowed sessions are not
-  capped. The reader example only renders `VIEW` pages, so it never hits the
-  print cap; a real print path must keep `scale <= 150 / 72`, treat the
-  exception as a refusal, and must not add an original-document or
-  full-resolution export.
+  capped. The reader command renders `VIEW` pages. The print command uses
+  `PRINT` exclusively and propagates the binding's refusal.
 - Host system fonts are never read with the default policy. Pass an explicit
   `FontPolicy` when the reader wants user or system font directories, and do
   not copy host font files into logs or packages.

@@ -1,8 +1,56 @@
 # Changelog
 
-## 0.65.0
+## Unreleased - pattern resources in the Graphics adapter
 
-Reuse indirect image resources in display lists.
+- `qw_pdf_graphics_adapter_build` converts each `QwPdfRenderPattern` range
+  into an owned `QgrPatternResource`: its bounded op range is translated into
+  a finished tile sub-list, page commands skip definition ranges, and fill or
+  stroke ops carrying a nonnegative `pattern_index` emit
+  `QGR_COMMAND_FILL_PATTERN`/`STROKE_PATTERN`. Metadata keeps bbox, signed
+  steps, matrix and colored/uncolored paint type. A nonempty pattern table
+  with a NULL patterns pointer or an out-of-range index still fails closed.
+- The bridge test now verifies that unused tile definitions become resources
+  without leaking into page commands, and that a selected tile produces a
+  pattern fill command with preserved metadata.
+- Nested tiling patterns are now recorded up to depth 8. The selected entry
+  index is captured before inner definitions are appended (a nested emission
+  can otherwise make `pattern_count - 1` point at the wrong resource). The
+  adapter recursively builds direct-child `QgrPatternResource` lists and
+  skips each child range; self-reference at the depth limit returns
+  RESOURCE_LIMIT with no partial display list. The product pattern test
+  verifies a 2-level nested fixture paints the expected inner-step pixels on
+  the Graphics route.
+- Pattern-local Type3 text uses scope-aware view helpers instead of page-only
+  font lookup. CharProcs are emitted directly into the pattern's op range, so
+  they replay as ordinary tile geometry and work without the staged text
+  switch. Page-scope Type3 lookups keep their existing behavior.
+
+## Unreleased - cached outline conversion
+
+- Graphics-enabled builds add `qw_pdf_display_list_to_graphics_ex`. Callers
+  can supply synchronous lookup and store callbacks for normalized layout
+  outlines and receive counts for unresolved records. The existing entry
+  point delegates without callbacks.
+- The adapter keeps all contours of a self-drawn glyph in one placement.
+  Substitution and self-drawn flags require a Graphics library with
+  `QGR_GLYPH_RUN_FLAG_PROVENANCE` support. Empty CFF outlines emit no draw.
+
+## Unreleased - 2026-12-21
+
+- Optional independent Graphics display-list output
+  (`QUIREWISE_PDF_SDK_USE_GRAPHICS=ON`): new public header
+  `quirewise/pdf_render/pdf_render_graphics.h` declaring
+  `qw_pdf_display_list_to_graphics(list, borrow_images, &out)` and
+  `qw_pdf_render_page_to_graphics(doc, page, purpose, &out, diagnostics)`.
+  The single adapter now compiles into the Render library itself (the
+  separate OBJECT target is gone); Render links Graphics publicly only when
+  enabled and exports the two entry points from its shared map/def.
+  Package config adds `find_dependency(QuirewiseGraphics CONFIG)` and the
+  graphics header is installed only in that configuration. Raster consumes
+  the public function with borrow_images=1; default-OFF builds compile no
+  adapter and export five symbols as before. Bridge checks 32 -> 41, adding
+  NULL/empty-list contracts and page-level fixture conversion
+  (`fill-rect.pdf` succeeds, `form-text.pdf` fails closed).
 
 ## 0.40.0 - 2026-12-11
 

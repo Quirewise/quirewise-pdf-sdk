@@ -15,6 +15,81 @@
 #include <stdio.h>
 #include <string.h>
 
+static atomic_uint_fast64_t qw_pdf_view_next_serial = 1u;
+
+/* Only list mutations take this lock. The caller owns each token until
+ * unwatch returns, even when destruction has already unlinked it. */
+struct QwPdfViewReleaseWatch {
+    QwPdfViewReleaseWatch **link;
+    QwPdfViewReleaseWatch *next;
+    void (*notify)(void *);
+    void *context;
+    atomic_int running;
+};
+
+static atomic_flag watch_lock = ATOMIC_FLAG_INIT;
+
+static void watch_enter(void) {
+    while (atomic_flag_test_and_set_explicit(&watch_lock, memory_order_acquire)) {}
+}
+
+static void watch_leave(void) {
+    atomic_flag_clear_explicit(&watch_lock, memory_order_release);
+}
+
+static void watch_unlink(QwPdfViewReleaseWatch *watch) {
+    if (watch->link == NULL) return;
+    *watch->link = watch->next;
+    if (watch->next != NULL) watch->next->link = watch->link;
+    watch->link = NULL;
+    watch->next = NULL;
+}
+
+QwPdfViewReleaseWatch *qw_pdf_view_watch_release(
+    const QwPdfViewDoc *doc, void (*notify)(void *), void *context) {
+    QwPdfViewReleaseWatch *watch;
+    if (doc == NULL || notify == NULL) return NULL;
+    watch = (QwPdfViewReleaseWatch *)malloc(sizeof(*watch));
+    if (watch == NULL) return NULL;
+    watch->notify = notify;
+    watch->context = context;
+    atomic_init(&watch->running, 0);
+    /* Handle lifetime metadata is mutable even for read-only consumers. */
+    watch->link = &((QwPdfViewDoc *)doc)->release_watches;
+    watch_enter();
+    watch->next = *watch->link;
+    if (watch->next != NULL) watch->next->link = &watch->next;
+    *watch->link = watch;
+    watch_leave();
+    return watch;
+}
+
+void qw_pdf_view_unwatch_release(QwPdfViewReleaseWatch *watch) {
+    if (watch == NULL) return;
+    watch_enter();
+    watch_unlink(watch);
+    watch_leave();
+    while (atomic_load_explicit(&watch->running, memory_order_acquire)) {}
+    free(watch);
+}
+
+static void notify_release(QwPdfViewDoc *doc) {
+    for (;;) {
+        QwPdfViewReleaseWatch *watch;
+        watch_enter();
+        watch = doc->release_watches;
+        if (watch != NULL) {
+            watch_unlink(watch);
+            atomic_store_explicit(&watch->running, 1, memory_order_relaxed);
+        }
+        watch_leave();
+        if (watch == NULL) return;
+        watch->notify(watch->context);
+        /* This store transfers the token back to a concurrent unwatch. */
+        atomic_store_explicit(&watch->running, 0, memory_order_release);
+    }
+}
+
 static QwStatus qw_pdf_view_parse(QwPdfViewDoc *doc, const char *password) {
     QwSource source;
     QwPdfDocument *document = NULL;
@@ -100,6 +175,7 @@ static void qw_pdf_view_destroy(QwPdfViewDoc *doc) {
     if (doc == NULL) {
         return;
     }
+    notify_release(doc);
     qw_pdf_view_font_config_clear(doc);
     qw_pdf_view_font_programs_clear(doc);
     if (doc->arena != NULL) {
@@ -161,6 +237,8 @@ static QwStatus qw_pdf_view_open_owned(uint8_t *bytes, size_t size,
         return QW_STATUS_ERR_OUT_OF_MEMORY;
     }
     qw_error_clear(&doc->error);
+    doc->serial = atomic_fetch_add_explicit(&qw_pdf_view_next_serial, 1u,
+                                            memory_order_relaxed);
     atomic_init(&doc->refcount, 1);
     atomic_init(&doc->allocated, 0u);
     qw_limits_init(&doc->limits);
@@ -454,6 +532,10 @@ size_t qw_pdf_view_repair_count(const QwPdfViewDoc *doc) {
 
 size_t qw_pdf_view_document_bytes(const QwPdfViewDoc *doc) {
     return doc != NULL && doc->arena != NULL ? qw_arena_bytes(doc->arena) : 0u;
+}
+
+uint64_t qw_pdf_view_document_serial(const QwPdfViewDoc *doc) {
+    return doc != NULL ? doc->serial : 0u;
 }
 
 const QwError *qw_pdf_view_last_error(const QwPdfViewDoc *doc) {

@@ -573,10 +573,15 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
     }
     {
         int is_type3 = 0;
-        if (interpreter->doc != NULL && interpreter->state.font_name[0] != '\0' &&
-            qw_pdf_view_font_is_type3(interpreter->doc, interpreter->page_index,
-                                      interpreter->state.font_name,
-                                      &is_type3) == QW_STATUS_OK &&
+        const QwPdfViewScope *type3_scope =
+            interpreter->scope_depth > 0u
+                ? interpreter->scopes[interpreter->scope_depth - 1u]
+                : NULL;
+        if (interpreter->doc != NULL && type3_scope != NULL &&
+            interpreter->state.font_name[0] != '\0' &&
+            qw_pdf_view_font_is_type3_in_scope(
+                interpreter->doc, type3_scope, interpreter->state.font_name,
+                &is_type3) == QW_STATUS_OK &&
             is_type3) {
             double size = interpreter->state.font_size;
             double offset = 0.0;
@@ -595,10 +600,10 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
                     glyph.content = NULL;
                     glyph.size = 0u;
                 } else if (interpreter->depth < QW_PDF_MAX_DEPTH &&
-                           qw_pdf_view_type3_glyph(interpreter->doc,
-                                            interpreter->page_index,
-                                            interpreter->state.font_name, code,
-                                            &glyph) == QW_STATUS_OK) {
+                           qw_pdf_view_type3_glyph_in_scope(
+                               interpreter->doc, type3_scope,
+                               interpreter->state.font_name, code,
+                               &glyph) == QW_STATUS_OK) {
                     QwPdfRenderMatrix saved_tm = interpreter->tm;
                     QwPdfRenderMatrix saved_tlm = interpreter->tlm;
                     size_t saved_clip_op = interpreter->last_clip_op;
@@ -638,10 +643,10 @@ static void qw_pdf_show_text(QwPdfInterpreter *interpreter, const uint8_t *bytes
                         break;
                     }
                 }
-                if (qw_pdf_view_font_advance(interpreter->doc,
-                                             interpreter->page_index,
-                                             interpreter->state.font_name, code,
-                                             &advance) == QW_STATUS_OK) {
+                if (qw_pdf_view_font_advance_in_scope(
+                        interpreter->doc, type3_scope,
+                        interpreter->state.font_name, code, &advance) ==
+                    QW_STATUS_OK) {
                     offset += (double)advance / 1000.0 * size;
                 } else {
                     offset += 0.5 * size;

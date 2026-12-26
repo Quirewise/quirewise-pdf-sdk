@@ -275,12 +275,30 @@ QW_PDF_RASTER_LOCAL void qw_raster_knockout_end(RasterCtx *ctx,
 }
 
 static QwStatus qw_raster_exec(RasterCtx *ctx, const QwPdfDisplayList *list,
-                               size_t begin, size_t end) {
+                               size_t begin, size_t end, size_t *pattern_work) {
     QwStatus status = QW_STATUS_OK;
     const QwPdfRenderOp *pending_clip = NULL;
-    size_t i;
+    size_t i, next_pattern = 0;
     for (i = begin; i < end; ++i) {
-        const QwPdfRenderOp *op = &list->ops[i];
+        const QwPdfRenderOp *op;
+        /* Cell definitions share the op array but never paint at the
+         * definition site. The producer emits non-overlapping ranges in
+         * stream order, including definitions in mask substreams. */
+        while (next_pattern < list->pattern_count &&
+               list->patterns[next_pattern].first_op <= i) {
+            const QwPdfRenderPattern *cell = &list->patterns[next_pattern++];
+            if ((next_pattern & 255u) == 0u && qw_raster_cancelled(ctx))
+                return QW_STATUS_ERR_CANCELLED;
+            if (cell->first_op > list->op_count ||
+                cell->op_count > list->op_count - cell->first_op)
+                return QW_STATUS_ERR_UNSUPPORTED;
+            if (i == cell->first_op && cell->op_count) {
+                if (cell->op_count > end - i) return QW_STATUS_ERR_UNSUPPORTED;
+                i += cell->op_count;
+            }
+        }
+        if (i >= end) break;
+        op = &list->ops[i];
         if (qw_raster_cancelled(ctx)) {
             status = QW_STATUS_ERR_CANCELLED;
             break;
@@ -339,8 +357,11 @@ static QwStatus qw_raster_exec(RasterCtx *ctx, const QwPdfDisplayList *list,
             uint8_t *ko = qw_raster_knockout_active(ctx)
                               ? qw_raster_knockout_begin(ctx)
                               : NULL;
-            qw_raster_paint(ctx, op, op->data.paint.rule, ctx->fill,
-                            ctx->fill_alpha, 0);
+            if (list->pattern_count && op->data.paint.pattern_index >= 0)
+                status = qw_raster_pattern_fill(ctx, list, op, pattern_work);
+            else
+                qw_raster_paint(ctx, op, op->data.paint.rule, ctx->fill,
+                                ctx->fill_alpha, 0);
             if (ko != NULL) qw_raster_knockout_end(ctx, ko);
             break;
         }
@@ -434,7 +455,8 @@ static QwStatus qw_raster_exec(RasterCtx *ctx, const QwPdfDisplayList *list,
                     mask_ctx.pixels[p * 4u + 1u] = 255u;
                     mask_ctx.pixels[p * 4u + 2u] = 255u;
                 }
-                status = qw_raster_exec(&mask_ctx, list, i + 1u, mask_end);
+                status = qw_raster_exec(&mask_ctx, list, i + 1u, mask_end,
+                                        pattern_work);
                 ctx->skipped += mask_ctx.skipped;
                 if (mask_ctx.cancelled) ctx->cancelled = 1;
                 if (status != QW_STATUS_OK) {
@@ -527,7 +549,10 @@ static QwStatus qw_raster_exec(RasterCtx *ctx, const QwPdfDisplayList *list,
             uint8_t *ko = qw_raster_knockout_active(ctx)
                               ? qw_raster_knockout_begin(ctx)
                               : NULL;
-            qw_raster_stroke(ctx, op);
+            if (list->pattern_count && op->data.paint.pattern_index >= 0)
+                status = QW_STATUS_ERR_UNSUPPORTED;
+            else
+                qw_raster_stroke(ctx, op);
             if (ko != NULL) qw_raster_knockout_end(ctx, ko);
             break;
         }
@@ -827,8 +852,23 @@ QwStatus qw_pdf_raster_page_impl(const QwPdfViewDoc *doc, size_t index,
         }
         if (out_diag != NULL && list.layout != NULL)
             qw_raster_fill_text_diagnostics(out_diag, list.layout);
-        if (status == QW_STATUS_OK) {
-            status = qw_raster_exec(&ctx, &list, 0u, list.op_count);
+        {
+            int graphics_handled = 0;
+#ifdef QUIREWISE_PDF_USE_GRAPHICS
+            if (status == QW_STATUS_OK) {
+                QwStatus graphics_status =
+                    qw_raster_graphics_attempt(&ctx, &list);
+                if (graphics_status != QW_STATUS_ERR_UNSUPPORTED) {
+                    status = graphics_status;
+                    graphics_handled = 1;
+                }
+            }
+#endif
+            if (!graphics_handled && status == QW_STATUS_OK) {
+                size_t pattern_work = 0u;
+                status = qw_raster_exec(&ctx, &list, 0u, list.op_count,
+                                        &pattern_work);
+            }
         }
         qw_pdf_display_list_free(&list);
         if (status != QW_STATUS_OK) {

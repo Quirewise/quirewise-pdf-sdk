@@ -23,6 +23,10 @@
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include "darwin_memory.h"
+#include <malloc/malloc.h>
+#endif
 #endif
 
 #include "quirewise/pdf_raster/pdf_raster.h"
@@ -83,7 +87,11 @@ static long sample_handles(void) {
     }
     return (long)count;
 #else
+#if defined(__APPLE__)
+    DIR *dir = opendir("/dev/fd");
+#else
     DIR *dir = opendir("/proc/self/fd");
+#endif
     long count = 0;
     struct dirent *entry;
     if (dir == NULL) {
@@ -116,6 +124,25 @@ static void sample_memory(long *rss_kb, long *peak_kb) {
             *peak_kb = (long)(counters.PeakWorkingSetSize / 1024u);
         }
     }
+#elif defined(__APPLE__)
+    {
+        malloc_statistics_t stats = {0};
+        task_vm_info_data_t vm = {0};
+        mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+        malloc_zone_statistics(NULL, &stats);
+        if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm,
+                      &count) == KERN_SUCCESS) {
+            printf("darwin in_use_kb=%zu reserved_kb=%zu footprint_kb=%llu "
+                   "reusable_kb=%llu internal_kb=%llu compressed_kb=%llu\n",
+                   (size_t)stats.size_in_use / 1024u,
+                   (size_t)stats.size_allocated / 1024u,
+                   (unsigned long long)vm.phys_footprint / 1024u,
+                   (unsigned long long)vm.reusable / 1024u,
+                   (unsigned long long)vm.internal / 1024u,
+                   (unsigned long long)vm.compressed / 1024u);
+        }
+    }
+    *rss_kb = darwin_resident_kb(peak_kb);
 #else
     {
         FILE *status = fopen("/proc/self/status", "r");
@@ -254,7 +281,13 @@ static double cancel_in_progress(const QwPdfViewDoc *doc, size_t page,
         qw_pdf_view_op_release(op);
         return -1.0;
     }
+#if defined(__APPLE__)
+    /* The render-only stream can finish within 10 ms on Apple silicon.
+     * Keep the vector raster delay and the RUNNING prerequisite intact. */
+    sleep_ms(render_only ? 1 : 10);
+#else
     sleep_ms(10);
+#endif
     start = now_ms();
     accepted = qw_pdf_view_op_cancel(op);
     thread_join(thread);
@@ -262,6 +295,11 @@ static double cancel_in_progress(const QwPdfViewDoc *doc, size_t page,
         double latency = now_ms() - start;
         int state = 0;
         int status = 0;
+        if (worker.status != QW_STATUS_ERR_CANCELLED) {
+            fprintf(stderr, "unexpected completion: render_only=%d scale=%.1f "
+                    "accepted=%d status=%d latency_ms=%.2f\n",
+                    render_only, scale, accepted, worker.status, latency);
+        }
         check(accepted == QW_PDF_VIEW_CANCEL_ACCEPTED ||
                   accepted == QW_PDF_VIEW_CANCEL_ALREADY_REQUESTED,
               "in-progress cancel accepted");
@@ -273,6 +311,11 @@ static double cancel_in_progress(const QwPdfViewDoc *doc, size_t page,
                   state == QW_PDF_VIEW_OP_STATE_CANCELLED &&
                   status == QW_STATUS_ERR_CANCELLED,
               "cancelled op state/status");
+        /* Keep diagnostics reliable even if the worker finished too soon. */
+        if (worker.status == QW_STATUS_OK) {
+            qw_pdf_raster_image_free(&worker.image);
+            qw_pdf_display_list_free(&worker.list);
+        }
         qw_pdf_view_op_release(op);
         return latency;
     }
@@ -413,7 +456,8 @@ int main(int argc, char **argv) {
     for (i = 0; i < warmup; ++i) {
         CycleResult warm;
         memset(&warm, 0, sizeof(warm));
-        run_cycle(scan, vector, render, 1, 1.0, &warm);
+        /* Exercise the same pixel allocation size as the measured cycles. */
+        run_cycle(scan, vector, render, 1, scale_vector, &warm);
     }
     handles_start = sample_handles();
     sample_memory(&rss_start, &peak_start);
@@ -474,6 +518,7 @@ int main(int argc, char **argv) {
     {
         long handles_end = sample_handles();
         sample_memory(&rss_end, &peak_end);
+        printf("operation failures before resource checks=%d\n", failures);
         printf("summary rounds=%d cancels=%d asan_build=%d "
                "avg_max_cancel_latency_ms=%.2f "
                "handles_start=%ld handles_end=%ld handle_delta=%ld "

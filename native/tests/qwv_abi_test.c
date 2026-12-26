@@ -65,7 +65,7 @@ _Static_assert(sizeof(Abi2SecurityInfo) == 24, "ABI 2 security shape");
 
 static void test_version_and_capabilities(void) {
     check(qwv_abi_version() == 3, "abi version is 3");
-    check(strcmp(qwv_version_string(), "0.65.0") == 0, "version string");
+    check(strcmp(qwv_version_string(), "0.66.0") == 0, "version string");
     check(qwv_abi_check(3u) == 0, "abi check accepts 3");
     check(qwv_abi_check(2u) == -15, "abi check rejects ABI 2");
     check(qwv_abi_check(0u) == -15, "abi check rejects 0");

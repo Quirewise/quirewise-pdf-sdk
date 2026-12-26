@@ -113,7 +113,7 @@ jobs:
           pattern: tested-*
           merge-multiple: false
           path: dist
-      - name: Publish the two verified binaries and their checksums
+      - name: Stage the verified binaries for release review
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -126,7 +126,7 @@ jobs:
           cp dist/tested-quirewise.dll/{quirewise.dll,NOTICES.txt} dist/
           cp dist/tested-libquirewise.so/libquirewise.so dist/
           (cd dist && sha256sum quirewise.dll libquirewise.so NOTICES.txt > SHA256SUMS)
-          gh release create "$TAG" --verify-tag --latest=false \
+          gh release create "$TAG" --verify-tag --draft --latest=false \
             --title "Quirewise PDF Native ${TAG#native-v}" \
             --notes "Windows and Linux x64 · ABI 3 · SDK $sdk. Verify SHA256SUMS, redistribute NOTICES.txt with the library and use bindings from the same tag. ABI 2 binaries are rejected explicitly. [Migration guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG/docs/MIGRATION-ABI-3.md)" \
             dist/quirewise.dll dist/libquirewise.so dist/NOTICES.txt dist/SHA256SUMS

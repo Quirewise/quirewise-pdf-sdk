@@ -12,7 +12,18 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 include(CTest)
 
+install(FILES README.md CHANGELOG.md LICENSE
+    DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/QuirewisePdfView")
+
 option(QUIREWISE_PDF_VIEW_BUILD_SHARED "Build as a shared library" OFF)
+option(QUIREWISE_PDF_SDK_USE_COLOR
+       "Use the standalone Quirewise::Color library for ICC/Lab math" OFF)
+set(QUIREWISE_COLOR_SOURCE_DIR "" CACHE PATH
+    "quirewise-color source tree used when QUIREWISE_PDF_SDK_USE_COLOR is ON")
+option(QUIREWISE_PDF_SDK_USE_UNICODE
+       "Use Quirewise::Unicode NFKC case folding for search normalization" OFF)
+set(QUIREWISE_UNICODE_SOURCE_DIR "" CACHE PATH
+    "quirewise-unicode source tree used when QUIREWISE_PDF_SDK_USE_UNICODE is ON")
 
 if(QUIREWISE_PDF_VIEW_BUILD_SHARED)
     set(QW_LIBRARY_TYPE SHARED)
@@ -39,6 +50,28 @@ if(NOT TARGET Quirewise::Pdf)
         add_subdirectory("${QUIREWISE_PDF_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/quirewise-pdf")
     else()
         find_package(QuirewisePdf CONFIG REQUIRED)
+    endif()
+endif()
+if(QUIREWISE_PDF_SDK_USE_COLOR AND NOT TARGET Quirewise::Color)
+    if(QUIREWISE_COLOR_SOURCE_DIR)
+        set(BUILD_TESTING OFF)
+        add_subdirectory("${QUIREWISE_COLOR_SOURCE_DIR}"
+                         "${CMAKE_CURRENT_BINARY_DIR}/quirewise-color"
+                         )
+        unset(BUILD_TESTING)
+    else()
+        find_package(QuirewiseColor CONFIG REQUIRED)
+    endif()
+endif()
+if(QUIREWISE_PDF_SDK_USE_UNICODE AND NOT TARGET Quirewise::Unicode)
+    if(QUIREWISE_UNICODE_SOURCE_DIR)
+        set(BUILD_TESTING OFF)
+        add_subdirectory("${QUIREWISE_UNICODE_SOURCE_DIR}"
+                         "${CMAKE_CURRENT_BINARY_DIR}/quirewise-unicode"
+                         )
+        unset(BUILD_TESTING)
+    else()
+        find_package(QuirewiseUnicode CONFIG REQUIRED)
     endif()
 endif()
 
@@ -83,6 +116,16 @@ if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "GNU" AND QUIREWISE_PDF_VIEW_BUILD_SHA
 endif()
 target_link_libraries(quirewise_pdf_view
     PUBLIC Quirewise::Types Quirewise::Core Quirewise::Pdf)
+if(QUIREWISE_PDF_SDK_USE_COLOR)
+    target_link_libraries(quirewise_pdf_view PRIVATE Quirewise::Color)
+    target_compile_definitions(quirewise_pdf_view PRIVATE
+        QUIREWISE_PDF_USE_COLOR=1)
+endif()
+if(QUIREWISE_PDF_SDK_USE_UNICODE)
+    target_link_libraries(quirewise_pdf_view PRIVATE Quirewise::Unicode)
+    target_compile_definitions(quirewise_pdf_view PRIVATE
+        QUIREWISE_PDF_VIEW_USE_UNICODE=1)
+endif()
 target_compile_features(quirewise_pdf_view PUBLIC c_std_11)
 target_include_directories(quirewise_pdf_view
     PUBLIC
@@ -107,7 +150,12 @@ if(QUIREWISE_PDF_VIEW_BUILD_SHARED)
     if(WIN32)
         set(_qw_view_exports
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_view.def")
-        target_link_options(quirewise_pdf_view PRIVATE "${_qw_view_exports}")
+        if(MSVC)
+            target_link_options(quirewise_pdf_view PRIVATE
+                "/DEF:${_qw_view_exports}")
+        else()
+            target_link_options(quirewise_pdf_view PRIVATE "${_qw_view_exports}")
+        endif()
     else()
         set(_qw_view_exports
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_view.map")
@@ -128,6 +176,17 @@ install(EXPORT QuirewisePdfViewTargets
     FILE QuirewisePdfViewTargets.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/QuirewisePdfView)
 
+if(QUIREWISE_PDF_SDK_USE_COLOR)
+    set(QW_PDF_VIEW_COLOR_FIND_DEPENDENCY "find_dependency(QuirewiseColor CONFIG)")
+else()
+    set(QW_PDF_VIEW_COLOR_FIND_DEPENDENCY "")
+endif()
+if(QUIREWISE_PDF_SDK_USE_UNICODE)
+    set(QW_PDF_VIEW_UNICODE_FIND_DEPENDENCY
+        "find_dependency(QuirewiseUnicode CONFIG)")
+else()
+    set(QW_PDF_VIEW_UNICODE_FIND_DEPENDENCY "")
+endif()
 configure_package_config_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/QuirewisePdfViewConfig.cmake.in"
     "${CMAKE_CURRENT_BINARY_DIR}/QuirewisePdfViewConfig.cmake"
@@ -361,6 +420,10 @@ if(BUILD_TESTING)
         tests/pdf_view_text_test.c)
     target_compile_features(quirewise_pdf_view_text_test PRIVATE c_std_11)
     target_link_libraries(quirewise_pdf_view_text_test PRIVATE Quirewise::PdfView)
+    if(QUIREWISE_PDF_SDK_USE_UNICODE)
+        target_compile_definitions(quirewise_pdf_view_text_test PRIVATE
+            QUIREWISE_PDF_VIEW_USE_UNICODE=1)
+    endif()
     if(MSVC)
         target_compile_options(quirewise_pdf_view_text_test PRIVATE /W4)
     else()
@@ -384,4 +447,29 @@ if(BUILD_TESTING)
         COMMAND quirewise_pdf_view_text_complex_test)
     set_tests_properties(quirewise_pdf_view_text_complex_test PROPERTIES
         ENVIRONMENT "QW_PDF_VIEW_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pdf")
+
+    if(QUIREWISE_PDF_SDK_USE_UNICODE)
+        add_executable(quirewise_pdf_view_text_norm_unicode_test
+            tests/pdf_view_text_norm_unicode_test.c
+            src/pdf_view_text_norm.c)
+        target_compile_features(quirewise_pdf_view_text_norm_unicode_test
+            PRIVATE c_std_11)
+        target_compile_definitions(quirewise_pdf_view_text_norm_unicode_test
+            PRIVATE QUIREWISE_PDF_VIEW_USE_UNICODE=1)
+        target_include_directories(quirewise_pdf_view_text_norm_unicode_test
+            PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        target_link_libraries(quirewise_pdf_view_text_norm_unicode_test
+            PRIVATE Quirewise::Unicode Quirewise::PdfView)
+        if(MSVC)
+            target_compile_options(quirewise_pdf_view_text_norm_unicode_test
+                PRIVATE /W4)
+        else()
+            target_compile_options(quirewise_pdf_view_text_norm_unicode_test
+                PRIVATE -Wall -Wextra -Wpedantic -Wshadow
+                        -Wstrict-prototypes -Wmissing-prototypes)
+        endif()
+        add_test(NAME quirewise_pdf_view_text_norm_unicode_test
+            COMMAND quirewise_pdf_view_text_norm_unicode_test)
+    endif()
 endif()

@@ -366,7 +366,7 @@ void main() {
         );
         expect(stdoutText, contains('RESULT: PASS'));
         expect(stdoutText, contains('library=${_libraryPath()}'));
-        expect(stdoutText, contains('abi=3 version=0.65.0'));
+        expect(stdoutText, contains('abi=3 version=0.66.0'));
         if (expected != null && expected.isNotEmpty) {
           expect(stdoutText, contains('sha256=${expected.toLowerCase()}'));
         }

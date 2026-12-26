@@ -34,3 +34,61 @@ jobs:
           cmake -S "$root/quirewise-pdf-sdk" -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON "${args[@]}"
           cmake --build build --parallel 3
           ctest --test-dir build --no-tests=error --output-on-failure
+
+  components:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch and verify public source revisions
+        run: |
+          python3 native/tools/clone_quirewise.py
+          python3 native/tools/clone_quirewise.py --lock native/components.lock.json
+      - name: Test and install optional rendering and layout components
+        run: bash native/tools/check_components.sh .native/src build-components
+      - name: Check sustained cancellation pressure on Darwin
+        if: runner.os == 'macOS' && !cancelled()
+        env:
+          QW_PDF_RASTER_CANCEL_DATA_DIR: ${{ github.workspace }}/raster/tests/data/cancel
+          MallocLargeCache: '0'
+        run: build-components/raster/quirewise_pdf_raster_cancel_stress --rounds 300
+      - name: Check cancellation for leaks with the default Darwin allocator
+        if: runner.os == 'macOS' && !cancelled()
+        env:
+          QW_PDF_RASTER_CANCEL_DATA_DIR: ${{ github.workspace }}/raster/tests/data/cancel
+          QW_PDF_RASTER_DATA_DIR: ${{ github.workspace }}/raster/tests/data/pdf
+        run: leaks --atExit -- build-components/raster/quirewise_pdf_raster_cancel_test
+      - name: Profile live allocations with default Darwin reclamation
+        if: runner.os == 'macOS' && !cancelled()
+        env:
+          QW_PDF_RASTER_CANCEL_DATA_DIR: ${{ github.workspace }}/raster/tests/data/cancel
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/default-allocator.log"
+          leaks --atExit -- build-components/raster/quirewise_pdf_raster_cancel_stress --rounds 300 2>&1 | tee "$log"
+          grep -F '0 leaks for 0 total leaked bytes' "$log"
+          grep -F 'operation failures before resource checks=0' "$log"
+          grep -E 'summary rounds=300 cancels=960 .*handle_delta=0 ' "$log"
+          awk '/^darwin in_use_kb=/ {
+            split($2, a, "=")
+            if (++n == 1) start = a[2]+0
+            if (a[2]+0 > high) high = a[2]+0
+          }
+          END {
+            print "Live heap samples", n, "peak growth KiB", high-start
+            if (n != 302 || start <= 0 || high-start > 24576) exit 1
+          }' "$log"
+      - name: Verify the native ABI, rendering and user font selection
+        run: |
+          cmake -S native -B build-reader -DCMAKE_BUILD_TYPE=Release \
+            -DQUIREWISE_SRC_DIR="$PWD/.native/src" -DQUIREWISE_VIEW_BUILD_TESTS=ON \
+            -DQUIREWISE_VIEW_TEST_FONT_DIR="$PWD/.native/src/quirewise-pdf/assets"
+          cmake --build build-reader --parallel 3
+          ctest --test-dir build-reader --no-tests=error --output-on-failure

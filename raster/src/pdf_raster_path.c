@@ -12,6 +12,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef QUIREWISE_PDF_USE_RASTER
+#include "quirewise/raster/raster.h"
+
+static int rasterlib_flatten_emit(void *user_data, double x, double y) {
+    return qw_raster_push((RasterCtx *)user_data, x, y);
+}
+#endif
+
 QW_PDF_RASTER_LOCAL int qw_raster_push(RasterCtx *ctx, double x, double y) {
     if (ctx->oom) return 0;
     if (ctx->path_count == ctx->path_capacity) {
@@ -54,6 +62,17 @@ void qw_raster_flatten_curve(RasterCtx *ctx, const QwPdfRenderMatrix *m,
                              double x0, double y0, double x1, double y1,
                              double x2, double y2, double x3, double y3,
                              int depth) {
+#ifdef QUIREWISE_PDF_USE_RASTER
+    QwrCubic curve;
+    QwrFlattenTransform transform;
+    (void)depth;
+    if (ctx->oom) return;
+    curve.x0 = x0; curve.y0 = y0; curve.x1 = x1; curve.y1 = y1;
+    curve.x2 = x2; curve.y2 = y2; curve.x3 = x3; curve.y3 = y3;
+    transform.a = m->a; transform.b = m->b; transform.c = m->c;
+    transform.d = m->d; transform.scale = ctx->scale;
+    (void)qwr_flatten_cubic(&curve, &transform, rasterlib_flatten_emit, ctx);
+#else
     /* Bound chord error by max |B''| / 8 in device space. This also
      * handles loops whose chord has zero length. */
     double ax = x0 - 2.0 * x1 + x2, ay = y0 - 2.0 * y1 + y2;
@@ -77,6 +96,7 @@ void qw_raster_flatten_curve(RasterCtx *ctx, const QwPdfRenderMatrix *m,
         qw_raster_flatten_curve(ctx, m, xm, ym, x123, y123, x23, y23, x3, y3,
                                 depth + 1);
     }
+#endif
 }
 
 static void qw_raster_apply_mask(RasterCtx *ctx, RasterBounds bounds,
@@ -97,6 +117,23 @@ static void qw_raster_apply_mask(RasterCtx *ctx, RasterBounds bounds,
             }
         }
     }
+}
+
+static void qw_raster_text_clip_begin(RasterCtx *ctx);
+static void qw_raster_text_clip_finish(RasterCtx *ctx);
+
+QW_PDF_RASTER_LOCAL void qw_glyph_apply_cached(RasterCtx *ctx,
+                                               RasterBounds bounds,
+                                               const double *rgb, double alpha) {
+    qw_raster_apply_mask(ctx, bounds, rgb, alpha, 0);
+}
+
+QW_PDF_RASTER_LOCAL void qw_glyph_text_clip_begin(RasterCtx *ctx) {
+    qw_raster_text_clip_begin(ctx);
+}
+
+QW_PDF_RASTER_LOCAL void qw_glyph_text_clip_finish(RasterCtx *ctx) {
+    qw_raster_text_clip_finish(ctx);
 }
 
 /* The scan converter overwrites only the current bounds. Reuse this

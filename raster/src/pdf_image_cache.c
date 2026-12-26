@@ -14,6 +14,7 @@
  * entries. Oversized or budget-denied decodes are still returned to the
  * caller for that draw, owned by the caller until qw_image_decode_release().
  */
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,12 +66,20 @@ typedef struct ImageCacheStore {
     size_t used_count;
     size_t bytes;
     uint64_t clock;
-    const QwPdfViewDoc *doc;
     size_t doc_pages;
     size_t arena_high;
     int lock_state;
     int has_doc;
 } ImageCacheStore;
+
+/* Only the thread-local slot outlives final document release. The watch
+ * owns no document reference. Its callback can run on a different thread. */
+typedef struct ImageCacheSlot {
+    ImageCacheStore *store;
+    QwPdfViewReleaseWatch *watch;
+    uint64_t serial;
+    atomic_int busy;
+} ImageCacheSlot;
 
 typedef struct ImageCacheCounters {
     uint64_t hits;
@@ -138,12 +147,47 @@ static void image_store_destroy(ImageCacheStore *store) {
     free(store);
 }
 
+/* Stats and budget changes have no live document reference. Serialize
+ * them with final release, never with the ordinary decode/hit path. */
+static void image_slot_enter(ImageCacheSlot *slot) {
+    while (atomic_exchange_explicit(&slot->busy, 1, memory_order_acquire)) {}
+}
+
+static void image_slot_leave(ImageCacheSlot *slot) {
+    atomic_store_explicit(&slot->busy, 0, memory_order_release);
+}
+
+static void image_document_released(void *context) {
+    ImageCacheSlot *slot = (ImageCacheSlot *)context;
+    ImageCacheStore *store;
+    image_slot_enter(slot);
+    store = slot->store;
+    slot->store = NULL;
+    image_slot_leave(slot);
+    image_store_destroy(store);
+}
+
+static void image_slot_reset(ImageCacheSlot *slot) {
+    /* Unwatch waits for any running callback. Do not hold the slot lock. */
+    qw_pdf_view_unwatch_release(slot->watch);
+    slot->watch = NULL;
+    slot->serial = 0u;
+    image_store_destroy(slot->store);
+    slot->store = NULL;
+}
+
+static void image_slot_destroy(ImageCacheSlot *slot) {
+    if (slot == NULL) return;
+    image_slot_reset(slot);
+    free(slot);
+}
+
 #if defined(_WIN32)
 static DWORD image_tls_key = FLS_OUT_OF_INDEXES;
 static INIT_ONCE image_tls_once = INIT_ONCE_STATIC_INIT;
 
 static VOID WINAPI image_tls_destroy(PVOID data) {
-    image_store_destroy((ImageCacheStore *)data);
+    image_slot_destroy((ImageCacheSlot *)data);
 }
 
 static BOOL CALLBACK image_tls_init(PINIT_ONCE once, PVOID param,
@@ -155,20 +199,20 @@ static BOOL CALLBACK image_tls_init(PINIT_ONCE once, PVOID param,
     return image_tls_key != FLS_OUT_OF_INDEXES;
 }
 
-static ImageCacheStore *image_tls_store_get(void) {
+static ImageCacheSlot *image_tls_slot_get(void) {
     if (!InitOnceExecuteOnce(&image_tls_once, image_tls_init, NULL, NULL) ||
         image_tls_key == FLS_OUT_OF_INDEXES) {
         return NULL;
     }
-    return (ImageCacheStore *)FlsGetValue(image_tls_key);
+    return (ImageCacheSlot *)FlsGetValue(image_tls_key);
 }
 
-static int image_tls_store_set(ImageCacheStore *store) {
+static int image_tls_slot_set(ImageCacheSlot *slot) {
     if (!InitOnceExecuteOnce(&image_tls_once, image_tls_init, NULL, NULL) ||
         image_tls_key == FLS_OUT_OF_INDEXES) {
         return 0;
     }
-    return FlsSetValue(image_tls_key, store) ? 1 : 0;
+    return FlsSetValue(image_tls_key, slot) ? 1 : 0;
 }
 #else
 static pthread_key_t image_tls_key;
@@ -176,7 +220,7 @@ static pthread_once_t image_tls_once = PTHREAD_ONCE_INIT;
 static int image_tls_ready;
 
 static void image_tls_destroy(void *data) {
-    image_store_destroy((ImageCacheStore *)data);
+    image_slot_destroy((ImageCacheSlot *)data);
 }
 
 static void image_tls_init(void) {
@@ -184,29 +228,48 @@ static void image_tls_init(void) {
         pthread_key_create(&image_tls_key, image_tls_destroy) == 0 ? 1 : 0;
 }
 
-static ImageCacheStore *image_tls_store_get(void) {
+static ImageCacheSlot *image_tls_slot_get(void) {
     (void)pthread_once(&image_tls_once, image_tls_init);
     if (!image_tls_ready) return NULL;
-    return (ImageCacheStore *)pthread_getspecific(image_tls_key);
+    return (ImageCacheSlot *)pthread_getspecific(image_tls_key);
 }
 
-static int image_tls_store_set(ImageCacheStore *store) {
+static int image_tls_slot_set(ImageCacheSlot *slot) {
     (void)pthread_once(&image_tls_once, image_tls_init);
     if (!image_tls_ready) return 0;
-    return pthread_setspecific(image_tls_key, store) == 0 ? 1 : 0;
+    return pthread_setspecific(image_tls_key, slot) == 0 ? 1 : 0;
 }
 #endif
 
-static ImageCacheStore *image_store_get(void) {
-    ImageCacheStore *store = image_tls_store_get();
-    if (store != NULL) return store;
-    store = (ImageCacheStore *)calloc(1u, sizeof(*store));
-    if (store == NULL) return NULL;
-    if (!image_tls_store_set(store)) {
-        free(store);
-        return NULL;
+static ImageCacheStore *image_store_get(const QwPdfViewDoc *doc) {
+    ImageCacheSlot *slot;
+    uint64_t serial = qw_image_counters.document_bound
+                          ? qw_pdf_view_document_serial(doc) : 0u;
+    if (qw_image_counters.document_bound && serial == 0u) return NULL;
+    slot = image_tls_slot_get();
+    if (slot == NULL) {
+        slot = (ImageCacheSlot *)calloc(1u, sizeof(*slot));
+        if (slot == NULL) return NULL;
+        atomic_init(&slot->busy, 0);
+        if (!image_tls_slot_set(slot)) {
+            free(slot);
+            return NULL;
+        }
     }
-    return store;
+    /* The caller holds a live reference to doc for the entire draw. On a
+     * switch, detach the old watch before touching its store. If tracking
+     * fails the caller uses a one-shot decode, never an unbound entry. */
+    if (slot->serial != serial) {
+        if (slot->serial != 0u) ++qw_image_counters.doc_changes;
+        image_slot_reset(slot);
+        slot->watch = qw_pdf_view_watch_release(doc, image_document_released,
+                                                slot);
+        if (slot->watch == NULL) return NULL;
+        slot->serial = serial;
+    }
+    if (slot->store == NULL)
+        slot->store = (ImageCacheStore *)calloc(1u, sizeof(*slot->store));
+    return slot->store;
 }
 
 /*
@@ -223,18 +286,16 @@ static void image_store_bind_document(ImageCacheStore *store,
     if (!qw_image_counters.document_bound || doc == NULL) return;
     arena = qw_pdf_view_document_bytes(doc);
     if (!store->has_doc) {
-        store->doc = doc;
         store->doc_pages = qw_pdf_view_page_count(doc);
         store->arena_high = arena;
         store->lock_state = (int)qw_pdf_view_lock_state(doc);
         store->has_doc = 1;
         return;
     }
-    if (store->doc != doc || arena < store->arena_high ||
+    if (arena < store->arena_high ||
         store->doc_pages != qw_pdf_view_page_count(doc) ||
         store->lock_state != (int)qw_pdf_view_lock_state(doc)) {
         image_store_clear(store);
-        store->doc = doc;
         store->doc_pages = qw_pdf_view_page_count(doc);
         store->arena_high = arena;
         store->lock_state = (int)qw_pdf_view_lock_state(doc);
@@ -460,7 +521,7 @@ QW_PDF_RASTER_LOCAL int qw_image_decode_acquire(
         ++qw_image_counters.misses;
         return image_decode(entry, kind, out_image);
     }
-    store = image_store_get();
+    store = image_store_get(doc);
     if (store == NULL) {
         ++qw_image_counters.misses;
         return image_decode(entry, kind, out_image);
@@ -497,10 +558,10 @@ QW_PDF_RASTER_LOCAL void qw_image_decode_release(RasterDecodedImage *image) {
 }
 
 QW_PDF_RASTER_LOCAL void qw_image_cache_release(void) {
-    ImageCacheStore *store = image_tls_store_get();
-    if (store != NULL) {
-        (void)image_tls_store_set(NULL);
-        image_store_destroy(store);
+    ImageCacheSlot *slot = image_tls_slot_get();
+    if (slot != NULL) {
+        if (image_tls_slot_set(NULL)) image_slot_destroy(slot);
+        else image_slot_reset(slot);
         ++qw_image_counters.clears;
     }
 }
@@ -519,16 +580,20 @@ QW_PDF_RASTER_LOCAL int qw_image_cache_enabled(void) {
 }
 
 QW_PDF_RASTER_LOCAL void qw_image_cache_set_budget(size_t bytes) {
+    ImageCacheSlot *slot;
     ImageCacheStore *store;
     size_t budget = bytes == 0u ? QW_IMAGE_CACHE_BUDGET : bytes;
     qw_image_counters.budget = budget;
-    store = image_tls_store_get();
-    if (store == NULL) return;
-    while (store->bytes > budget) {
+    slot = image_tls_slot_get();
+    if (slot == NULL) return;
+    image_slot_enter(slot);
+    store = slot->store;
+    while (store != NULL && store->bytes > budget) {
         size_t before = store->used_count;
         image_store_evict_one(store);
         if (store->used_count == before) break;
     }
+    image_slot_leave(slot);
 }
 
 QW_PDF_RASTER_LOCAL void qw_image_cache_set_document_bound(int enabled) {
@@ -550,6 +615,7 @@ QW_PDF_RASTER_LOCAL void qw_image_cache_reset_stats(void) {
 }
 
 QW_PDF_RASTER_LOCAL void qw_image_cache_stats(QwImageDecodeStats *out) {
+    ImageCacheSlot *slot;
     ImageCacheStore *store;
     if (out == NULL) return;
     memset(out, 0, sizeof(*out));
@@ -565,12 +631,16 @@ QW_PDF_RASTER_LOCAL void qw_image_cache_stats(QwImageDecodeStats *out) {
     out->document_bound = qw_image_counters.document_bound;
     out->enabled = qw_image_counters.disabled ? 0 : 1;
     out->budget = image_cache_budget();
-    store = image_tls_store_get();
+    slot = image_tls_slot_get();
+    if (slot == NULL) return;
+    image_slot_enter(slot);
+    store = slot->store;
     if (store != NULL) {
         out->entries = store->used_count;
         out->bytes = store->bytes;
         out->occupied_bytes = store->bytes + sizeof(*store);
     }
+    image_slot_leave(slot);
 }
 
 QW_API void qw_pdf_raster_image_cache_set_enabled(int enabled) {

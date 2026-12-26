@@ -5,7 +5,7 @@ The SDK includes View, Render and Raster. It uses the separately versioned
 [PDF library](https://github.com/Quirewise/quirewise-pdf) for parsing.
 
 **Upgrading from 0.64?** Upgrade the Dart package and the shared library together.
-Version 0.65.0 requires **qwv ABI 3**. ABI 2 binaries are rejected before the
+Version 0.66.0 requires **qwv ABI 3**. ABI 2 binaries are rejected before the
 binding reads any structures. See the [Dart migration guide](bindings/dart/MIGRATION-0.65.md)
 and [C migration guide](docs/MIGRATION-ABI-3.md).
 
@@ -19,11 +19,11 @@ dependencies:
   quirewise_pdf:
     git:
       url: https://github.com/Quirewise/quirewise-pdf-sdk.git
-      ref: v0.65.0
+      ref: v0.66.0
       path: bindings/dart
 ```
 
-Download [the matching native release](https://github.com/Quirewise/quirewise-pdf-sdk/releases/tag/native-v0.2.7).
+Download [the matching native release](https://github.com/Quirewise/quirewise-pdf-sdk/releases/tag/native-v0.2.8).
 Choose `quirewise.dll` for Windows x64 or `libquirewise.so` for Linux x64.
 Download `NOTICES.txt` and `SHA256SUMS` as well. Verify your files against
 the checksums and keep the notices with the library when redistributing it.
@@ -97,11 +97,31 @@ against `Quirewise::PdfRaster`.
 The prebuilt qwv libraries use the same PDF rendering path as the default
 source build with the pinned dependencies.
 
+## Optional source builds
+
+The default build keeps the existing rendering and search behavior. To use
+the standalone components, run the following from the SDK root in Bash.
+The second lock supplies the optional libraries. Both commands use the same
+source directory.
+
+```bash
+python native/tools/clone_quirewise.py
+python native/tools/clone_quirewise.py --lock native/components.lock.json
+bash native/tools/check_components.sh .native/src build-components
+```
+
+This builds, tests and installs a separate component prefix. It enables
+Graphics replay, including supported glyph runs and tiling patterns, and
+Unicode normalization in search. See the [ABI notes](docs/ABI-3.md) for
+the search semantics and [pattern support](docs/TILING-PATTERNS.md) for
+the replay limits. Use the [reader example](examples/dart_reader/README.md)
+to print through the Windows PDF queue with document permissions enforced.
+
 ## Licensing
 
 The SDK is licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) and
 [earlier MIT terms](LICENSES/MIT.txt). The eleven dependency revisions pinned
-for this release use MIT terms. The two embedded Noto fonts use the SIL Open
+for this release use Apache-2.0 and retain earlier MIT notices. The two embedded Noto fonts use the SIL Open
 Font License 1.1. The shared library includes no PDF/A writer color profile.
 
-[Changes in 0.65.0](CHANGELOG.md) · [Additional C build notes in Chinese](README.zh-CN.md)
+[Changes in 0.66.0](CHANGELOG.md) · [Additional C build notes in Chinese](README.zh-CN.md)

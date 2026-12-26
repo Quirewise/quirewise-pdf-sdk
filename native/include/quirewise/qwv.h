@@ -98,9 +98,9 @@ extern "C" {
 
 #define QWV_ABI_VERSION 3
 #define QWV_VERSION_MAJOR 0
-#define QWV_VERSION_MINOR 65
+#define QWV_VERSION_MINOR 66
 #define QWV_VERSION_PATCH 0
-#define QWV_VERSION_STRING "0.65.0"
+#define QWV_VERSION_STRING "0.66.0"
 
 /* Status values. 0..-14 match the Quirewise core QwStatus taxonomy; -15 and
  * -16 are the ABI 3 layout gate. */
@@ -139,7 +139,7 @@ typedef enum QwvStatus {
  * library returns 2 and must be rejected by the caller. */
 QWV_API int qwv_abi_version(void);
 
-/* Human-readable library version, e.g. "0.65.0". Static storage. */
+/* Human-readable library version, e.g. "0.66.0". Static storage. */
 QWV_API const char *qwv_version_string(void);
 
 /* Returns QWV_STATUS_OK when expected_abi == QWV_ABI_VERSION, otherwise

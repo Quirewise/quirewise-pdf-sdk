@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.66.0
+
+- The optional Graphics path replays supported text and tiling patterns.
+  It applies glyph hints in device space and applies the pattern base matrix
+  once. Unsupported pages retain whole-page fallback.
+- Document-bound image caches release their resources on the last document
+  reference. New component APIs expose release notifications, document
+  serials, scoped Type 3 glyph access and Graphics replay statistics.
+- Source builds can opt into Unicode NFKC case folding and whitespace
+  normalization while retaining source spans.
+- MSVC builds enable C11 atomics. Component installation includes embedded
+  dependencies and separate documentation directories.
+- The standalone reader adds printing through Microsoft Print to PDF.
+  Denied jobs and reduced-quality jobs above 150 dpi are rejected.
+- The shared library retains ABI 3 and its 86 qwv entry points. Pair the
+  v0.66.0 bindings with native-v0.2.8. Optional component features remain
+  disabled in the prebuilt libraries.
+- The pinned dependencies now use Apache-2.0. Keep NOTICES.txt with
+  redistributed binaries for historical MIT and embedded font terms.
+
 ## 0.65.0
 
 **Breaking change for C and Dart consumers of the shared library.** Upgrade both components together. The new library reports ABI 3. The Dart loader rejects ABI 2 before reading any structures.

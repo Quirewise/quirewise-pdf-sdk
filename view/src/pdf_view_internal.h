@@ -41,6 +41,7 @@ struct QwPdfViewFontProgramCache {
 };
 
 struct QwPdfViewDoc {
+    uint64_t serial;
     QwArena *arena;
     uint8_t *bytes;
     size_t size;
@@ -52,6 +53,7 @@ struct QwPdfViewDoc {
     size_t repair_count;
     struct QwPdfViewFontProgramCache *font_programs;
     atomic_int refcount;
+    QwPdfViewReleaseWatch *release_watches;
     atomic_size_t allocated; /* bytes outstanding in caller-owned snapshots */
     QwPdfViewMetadata metadata; /* decoded once for the current snapshot */
     /* Document-level font policy (owned copies of the configured directories). */

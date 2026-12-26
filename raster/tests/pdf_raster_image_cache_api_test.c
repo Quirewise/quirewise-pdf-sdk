@@ -3,10 +3,16 @@
  * it runs against both static and shared libraries and exercises the exported
  * controls and statistics without private raster hooks.
  */
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 #include "quirewise/pdf_raster/pdf_raster.h"
 #include "quirewise/pdf_view/pdf_view.h"
@@ -58,6 +64,132 @@ static int read_stats(QwPdfRasterImageCacheStats *stats) {
     return qw_pdf_raster_image_cache_stats(stats) == QW_STATUS_OK;
 }
 
+typedef struct Worker {
+    QwPdfViewDoc *doc;
+    uint64_t hash;
+    int render;
+    int ok;
+    atomic_int ready;
+    atomic_int go;
+} Worker;
+
+/* Handle use is sequential. Only final release may overlap cache metadata
+ * operations or a TLS destructor. No worker touches the test counters. */
+#if defined(_WIN32)
+typedef HANDLE WorkerThread;
+static DWORD WINAPI worker_main(LPVOID context) {
+#else
+typedef pthread_t WorkerThread;
+static void *worker_main(void *context) {
+#endif
+    Worker *w = (Worker *)context;
+    QwPdfRasterImageCacheStats stats;
+    w->ok = 1;
+    if (w->render) {
+        qw_pdf_raster_image_cache_set_document_bound(1);
+        w->ok = render_once(w->doc, &w->hash) == QW_STATUS_OK &&
+                read_stats(&stats) && stats.entry_count == 1u;
+    }
+    atomic_store(&w->ready, 1);
+    while (!atomic_load(&w->go)) {}
+    if (!w->render) qw_pdf_view_release(w->doc);
+    /* Render workers deliberately exit without clearing their cache. */
+#if defined(_WIN32)
+    return 0;
+#else
+    return NULL;
+#endif
+}
+
+static int start_worker(WorkerThread *thread, Worker *w, QwPdfViewDoc *doc,
+                         int render) {
+    w->doc = doc;
+    w->hash = 0u;
+    w->render = render;
+    atomic_init(&w->ready, 0);
+    atomic_init(&w->go, 0);
+#if defined(_WIN32)
+    *thread = CreateThread(NULL, 0u, worker_main, w, 0u, NULL);
+    if (*thread == NULL) return 0;
+#else
+    if (pthread_create(thread, NULL, worker_main, w) != 0) return 0;
+#endif
+    while (!atomic_load(&w->ready)) {}
+    return 1;
+}
+
+static void join_worker(WorkerThread thread) {
+#if defined(_WIN32)
+    CHECK(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0,
+          "worker finishes");
+    CloseHandle(thread);
+#else
+    CHECK(pthread_join(thread, NULL) == 0, "worker finishes");
+#endif
+}
+
+static void count_release(void *context) {
+    int *count = (int *)context;
+    *count += 1;
+}
+
+static void check_lifetime(const char *path, uint64_t reference) {
+    int i;
+    qw_pdf_raster_image_cache_set_document_bound(1);
+    CHECK(qw_pdf_view_watch_release(NULL, count_release, NULL) == NULL,
+          "null handle rejects an observer");
+    qw_pdf_view_unwatch_release(NULL);
+    for (i = 0; i < 24; ++i) {
+        QwPdfViewDoc *doc = NULL;
+        QwPdfViewReleaseWatch *keep, *drop;
+        QwPdfRasterImageCacheStats stats;
+        WorkerThread thread;
+        Worker worker;
+        uint64_t hash = 0u;
+        int events = 0, render = i % 4 >= 2;
+        CHECK(qw_pdf_view_open_file(path, NULL, &doc, NULL) == QW_STATUS_OK,
+              "cross-thread fixture opens");
+        if (!doc) break;
+        CHECK(qw_pdf_view_watch_release(doc, NULL, NULL) == NULL,
+              "null callback rejected");
+        keep = qw_pdf_view_watch_release(doc, count_release, &events);
+        drop = qw_pdf_view_watch_release(doc, count_release, &events);
+        CHECK(keep && drop, "independent observers attach");
+        CHECK(render_once(doc, &hash) == QW_STATUS_OK && hash == reference,
+              "each reopened handle renders the reference pixels");
+        qw_pdf_view_unwatch_release(drop);
+        if (!start_worker(&thread, &worker, doc, render)) {
+            CHECK(0, "worker starts");
+            qw_pdf_view_release(doc);
+            qw_pdf_view_unwatch_release(keep);
+            break;
+        }
+        atomic_store(&worker.go, 1);
+        if (render) {
+            if (i % 4 == 2) join_worker(thread);
+            qw_pdf_view_release(doc);
+            if (i % 4 == 3) join_worker(thread);
+            CHECK(worker.ok && worker.hash == reference,
+                  "worker renders into an independent thread-local store");
+        } else {
+            if (i % 4 == 1) {
+                /* Race final release with owner-side operations. */
+                CHECK(read_stats(&stats), "stats available during release");
+                qw_pdf_raster_image_cache_set_budget(1u);
+                qw_pdf_raster_image_cache_clear();
+                qw_pdf_raster_image_cache_set_budget(0u);
+            }
+            join_worker(thread);
+        }
+        qw_pdf_view_unwatch_release(keep);
+        CHECK(events == 1, "only the registered observer fired, exactly once");
+        CHECK(read_stats(&stats) && stats.entry_count == 0u &&
+                  stats.used_bytes == 0u && stats.occupied_bytes == 0u,
+              "foreign release or thread exit leaves no decoded store");
+    }
+    qw_pdf_raster_image_cache_clear();
+}
+
 int main(void) {
     QwPdfRasterImageCacheStats stats, warm, base, after;
     QwPdfViewDoc *doc = NULL;
@@ -67,6 +199,8 @@ int main(void) {
     uint64_t off_hash = 0u;
 
     setvbuf(stderr, NULL, _IONBF, 0);
+    CHECK(qw_pdf_view_document_serial(NULL) == 0u,
+          "NULL document serial is zero");
     qw_pdf_raster_image_cache_set_enabled(1);
     qw_pdf_raster_image_cache_set_budget(0u);
     qw_pdf_raster_image_cache_clear();
@@ -199,10 +333,69 @@ int main(void) {
                   stats.hits == base.hits + 1u,
               "content-addressed mode reuses the entry from another document");
         qw_pdf_view_close(other);
+        CHECK(read_stats(&stats) && stats.entry_count > 0u &&
+                  stats.used_bytes > 0u,
+              "content-addressed entries survive a document close");
     }
     qw_pdf_raster_image_cache_set_budget(0u);
     qw_pdf_raster_image_cache_clear();
     qw_pdf_view_close(doc);
+    {
+        QwPdfViewDoc *first = NULL, *second = NULL;
+        uint64_t first_serial = 0u, hash = 0u;
+        qw_pdf_raster_image_cache_set_document_bound(1);
+        qw_pdf_raster_image_cache_reset_stats();
+        CHECK(qw_pdf_view_open_file(path, NULL, &first, NULL) == QW_STATUS_OK &&
+                  first != NULL,
+              "serial fixture first handle opens");
+        if (first != NULL) {
+            first_serial = qw_pdf_view_document_serial(first);
+            CHECK(first_serial != 0u, "open handle has a nonzero serial");
+            CHECK(render_once(first, &hash) == QW_STATUS_OK &&
+                      hash == cold_hash,
+                  "first serial-bound render preserves pixels");
+            {
+                QwPdfViewCancel *cancel = qw_pdf_view_cancel_create();
+                QwPdfViewCancel *previous;
+                CHECK(cancel != NULL, "cancellation token allocated");
+                if (cancel != NULL) {
+                    qw_pdf_view_cancel_request(cancel);
+                    previous = qw_pdf_view_cancel_enter(cancel);
+                    CHECK(render_once(first, &hash) == QW_STATUS_ERR_CANCELLED,
+                          "cancelled render reports cancellation");
+                    qw_pdf_view_cancel_leave(previous);
+                    qw_pdf_view_cancel_destroy(cancel);
+                    CHECK(render_once(first, &hash) == QW_STATUS_OK &&
+                              hash == cold_hash,
+                          "cache remains usable after cancellation");
+                }
+            }
+            qw_pdf_view_retain(first);
+            qw_pdf_view_close(first);
+            CHECK(read_stats(&stats) && stats.entry_count > 0u,
+                  "non-final close preserves the live binding");
+            qw_pdf_view_release(first);
+            CHECK(read_stats(&stats) && stats.entry_count == 0u &&
+                      stats.used_bytes == 0u && stats.occupied_bytes == 0u,
+                  "final release reclaims the bound store before any redraw");
+            CHECK(qw_pdf_view_open_file(path, NULL, &second, NULL) ==
+                          QW_STATUS_OK &&
+                      second != NULL,
+                  "reopened fixture handle opens");
+            if (second != NULL) {
+                CHECK(qw_pdf_view_document_serial(second) != 0u &&
+                          qw_pdf_view_document_serial(second) != first_serial,
+                      "reopened handle receives a fresh serial");
+                CHECK(render_once(second, &hash) == QW_STATUS_OK &&
+                          hash == cold_hash && read_stats(&stats) &&
+                          stats.document_bound == 1 &&
+                          stats.document_changes >= 1u,
+                      "serial change drops bounded entries even if the address is reused");
+                qw_pdf_view_close(second);
+            }
+        }
+    }
+    check_lifetime(path, cold_hash);
     if (failures != 0) {
         fprintf(stderr, "pdf_raster_image_cache_api_test: %d failure(s)\n",
                 failures);

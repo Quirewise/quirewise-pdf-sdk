@@ -179,6 +179,34 @@ int main(void) {
           "the restored default budget caches glyphs again");
     qw_pdf_raster_glyph_cache_clear();
     qw_pdf_view_close(doc);
+    {
+        QwPdfViewDoc *first = NULL, *second = NULL;
+        uint64_t first_serial = 0u, hash = 0u;
+        qw_pdf_raster_glyph_cache_clear();
+        qw_pdf_raster_glyph_cache_reset_stats();
+        first = open_fixture("text-repeated.pdf");
+        CHECK(first != NULL, "serial fixture first glyph handle opens");
+        if (first != NULL) {
+            first_serial = qw_pdf_view_document_serial(first);
+            CHECK(first_serial != 0u, "glyph first handle has a nonzero serial");
+            CHECK(render_once(first, 4.0, &hash) == QW_STATUS_OK &&
+                      hash == cold_hash,
+                  "first serial-bound glyph render preserves pixels");
+            qw_pdf_view_close(first);
+            second = open_fixture("text-repeated.pdf");
+            CHECK(second != NULL, "reopened glyph fixture handle opens");
+            if (second != NULL) {
+                CHECK(qw_pdf_view_document_serial(second) != 0u &&
+                          qw_pdf_view_document_serial(second) != first_serial,
+                      "reopened glyph handle receives a fresh serial");
+                CHECK(render_once(second, 4.0, &hash) == QW_STATUS_OK &&
+                          hash == cold_hash && read_stats(&stats) &&
+                          stats.document_changes >= 1u,
+                      "glyph serial change drops entries even if the address is reused");
+                qw_pdf_view_close(second);
+            }
+        }
+    }
     if (failures != 0) {
         fprintf(stderr, "pdf_raster_glyph_cache_api_test: %d failure(s)\n",
                 failures);

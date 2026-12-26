@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
 project(QuirewiseViewShim LANGUAGES C)
 
+if(MSVC)
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:/experimental:c11atomics> /utf-8)
+endif()
+
 # 只构建我们自己的薄封装；Quirewise 依赖以静态库形式编进同一个 DLL。
 # 需要 -DQUIREWISE_SRC_DIR=<.native/src>。
 

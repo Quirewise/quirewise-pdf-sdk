@@ -8,6 +8,111 @@
 
 #include "pdf_view_internal.h"
 
+#ifdef QUIREWISE_PDF_USE_COLOR
+
+#include "quirewise/color/color.h"
+
+/*
+ * M4 optional adapter: PDF dictionary parsing remains in this SDK unit while
+ * all ICC/Lab/Cal colour arithmetic is performed by Quirewise::Color.
+ */
+
+void qw_pdf_icc_convert_rgb(uint8_t *samples, size_t count,
+                             const uint8_t *profile, size_t size) {
+    qwc_icc_convert_rgb(samples, count, profile, size);
+}
+
+void qw_pdf_lab_to_rgb(double L, double a, double b,
+                       const double white[3], uint8_t out[3]) {
+    qwc_lab_to_rgb(L, a, b, white, out);
+}
+
+int qw_pdf_icc_convert_cmyk(uint8_t *cmyk, size_t count,
+                            const uint8_t *profile, size_t size) {
+    return qwc_icc_convert_cmyk(cmyk, count, profile, size);
+}
+
+int qw_pdf_icc_convert_gray(uint8_t *gray, size_t count,
+                            const uint8_t *profile, size_t size) {
+    return qwc_icc_convert_gray(gray, count, profile, size);
+}
+
+int qw_pdf_icc_convert_rgb_mab(uint8_t *rgb, size_t count,
+                               const uint8_t *profile, size_t size) {
+    return qwc_icc_convert_rgb_mab(rgb, count, profile, size);
+}
+
+void qw_pdf_calrgb_convert(uint8_t *samples, size_t count,
+                           QwPdfDocument *document, QwPdfObj *dict) {
+    double white[3] = {0.9505, 1.0, 1.089};
+    double matrix[9] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    double gamma[3] = {1.0, 1.0, 1.0};
+    QwPdfObj *white_obj = qw_pdf_resolve(
+        document, qw_pdf_dict_get(document, dict, "WhitePoint"));
+    QwPdfObj *matrix_obj = qw_pdf_resolve(
+        document, qw_pdf_dict_get(document, dict, "Matrix"));
+    QwPdfObj *gamma_obj = qw_pdf_resolve(
+        document, qw_pdf_dict_get(document, dict, "Gamma"));
+    if (white_obj != NULL && white_obj->kind == QW_PDF_ARRAY &&
+        white_obj->value.array.count == 3u) {
+        size_t c;
+        for (c = 0u; c < 3u; ++c) {
+            white[c] = qw_pdf_obj_number(
+                document, qw_pdf_array_get(document, white_obj, c), white[c]);
+        }
+    }
+    if (matrix_obj != NULL && matrix_obj->kind == QW_PDF_ARRAY &&
+        matrix_obj->value.array.count == 9u) {
+        size_t c;
+        for (c = 0u; c < 9u; ++c) {
+            matrix[c] = qw_pdf_obj_number(
+                document, qw_pdf_array_get(document, matrix_obj, c), 0.0);
+        }
+    }
+    if (gamma_obj != NULL) {
+        if (gamma_obj->kind == QW_PDF_ARRAY &&
+            gamma_obj->value.array.count == 3u) {
+            size_t c;
+            for (c = 0u; c < 3u; ++c) {
+                gamma[c] = qw_pdf_obj_number(
+                    document, qw_pdf_array_get(document, gamma_obj, c), 1.0);
+                if (gamma[c] <= 0.0) gamma[c] = 1.0;
+            }
+        } else {
+            double single = qw_pdf_obj_number(document, gamma_obj, 1.0);
+            if (single <= 0.0) single = 1.0;
+            gamma[0] = gamma[1] = gamma[2] = single;
+        }
+    }
+    qwc_calrgb_convert(samples, count, white, matrix, gamma);
+}
+
+void qw_pdf_calgray_convert(const uint8_t *gray, uint8_t *rgb, size_t count,
+                             QwPdfDocument *document, QwPdfObj *dict) {
+    double white[3] = {0.9505, 1.0, 1.089};
+    double gamma = 1.0;
+    QwPdfObj *white_obj = qw_pdf_resolve(
+        document, qw_pdf_dict_get(document, dict, "WhitePoint"));
+    QwPdfObj *gamma_obj = qw_pdf_resolve(
+        document, qw_pdf_dict_get(document, dict, "Gamma"));
+
+    if (white_obj != NULL && white_obj->kind == QW_PDF_ARRAY &&
+        white_obj->value.array.count == 3u) {
+        size_t c;
+        for (c = 0u; c < 3u; ++c) {
+            white[c] = qw_pdf_obj_number(
+                document, qw_pdf_array_get(document, white_obj, c), white[c]);
+        }
+    }
+    if (gamma_obj != NULL) {
+        gamma = qw_pdf_obj_number(document, gamma_obj, 1.0);
+        if (gamma <= 0.0) gamma = 1.0;
+    }
+    qwc_calgray_convert(gray, rgb, count, white, gamma);
+}
+
+#else
+
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -96,6 +201,7 @@ static double qw_pdf_icc_srgb_encode(double value) {
     return 1.055 * pow(value, 1.0 / 2.4) - 0.055;
 }
 
+
 void qw_pdf_icc_convert_rgb(uint8_t *samples, size_t count,
                                    const uint8_t *profile, size_t size) {
     const uint8_t *rx;
@@ -153,6 +259,8 @@ void qw_pdf_icc_convert_rgb(uint8_t *samples, size_t count,
         pixel[2] = (uint8_t)(qw_pdf_icc_srgb_encode(sb) * 255.0 + 0.5);
     }
 }
+
+
 
 static double qw_pdf_lab_inv(double t) {
     double t3 = t * t * t;
@@ -1166,3 +1274,5 @@ static int qw_pdf_icc_convert_cmyk_mba(uint8_t *cmyk, size_t count,
     }
     return 1;
 }
+
+#endif /* QUIREWISE_PDF_USE_COLOR */

@@ -33,17 +33,23 @@ def main(library, sources):
         (ROOT / "LICENSE").read_text(encoding="utf-8"),
         (ROOT / "native/NOTICE").read_text(encoding="utf-8"),
         (ROOT / "native/LICENSES/MIT.txt").read_text(encoding="utf-8"),
-        "Earlier Quirewise SDK code and pinned Quirewise dependencies:",
+        "Pinned Apache-2.0 dependencies with earlier MIT notices:",
     ]
     mit = (ROOT / "LICENSES/MIT.txt").read_text(encoding="utf-8").strip()
+    apache = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    check(hashlib.sha256(apache.encode("utf-8")).hexdigest() ==
+          "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "Review Apache license text")
     for dep in lock["repos"]:
         path = sources / dep["name"]
         head = subprocess.check_output(
             ["git", "-C", str(path), "rev-parse", "HEAD"], text=True
         ).strip()
         check(head == dep["commit"], f"Source mismatch: {path.name}")
-        check((path / "LICENSE").read_text(encoding="utf-8").strip() == mit,
+        check((path / "LICENSE").read_text(encoding="utf-8") == apache,
               f"Review license: {path.name}")
+        check((path / "LICENSES/MIT.txt").read_text(encoding="utf-8").strip() == mit,
+              f"Review historical attribution: {path.name}")
         notices.append(f"{path.name} @ {head}")
     notices.extend([mit, fonts, (asset_dir / "OFL.txt").read_text(encoding="utf-8")])
     output = library.parent / "NOTICES.txt"

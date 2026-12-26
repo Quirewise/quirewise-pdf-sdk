@@ -21,7 +21,7 @@ ABI 3 makes the version check independent of every structure:
    back to an older call path.
 3. `qwv_abi_check(QWV_ABI_VERSION)` is an additional scalar-only check. It must
    not be called against an ABI 2 library; step 1 comes first.
-4. `qwv_version_string()` returns the library version (`0.65.0` for this
+4. `qwv_version_string()` returns the library version (`0.66.0` for this
    release). `qwv_status_name()` maps a status code to a stable lower-case
    token.
 
@@ -192,6 +192,20 @@ closes or invalidates the handle.
   Arabic harakat and variation selectors dropped; zero-width characters
   removed; simple case folding; whitespace runs collapsed to one space and
   trimmed; line-final hyphen plus line break joined without a space.
+  With the optional `QUIREWISE_PDF_SDK_USE_UNICODE=ON` build, the same
+  normalized-text and query APIs instead use the standalone
+  `Quirewise::Unicode` package for per-scalar Unicode NFKC case folding and
+  Unicode `White_Space` classification. Compatibility ligatures, sharp-s,
+  fullwidth and other compatibility forms and the full Unicode case-folding
+  pairs then match; default-ignorable characters are removed. Legacy optional
+  diacritic folding is retained (combining marks in the historical ignorable
+  blocks are dropped, and a Latin-1 precomposed letter whose canonical
+  decomposition is a starter plus those marks folds to that starter).
+  Normalized spans stay attached to their source atoms, including multi-unit
+  expansions. The option is OFF by default, adds no public symbols or ABI
+  change, and adds `find_dependency(QuirewiseUnicode CONFIG)` to an installed
+  `QuirewisePdfViewConfig.cmake` when enabled. The default OFF search form
+  and its published behavior above remain unchanged.
 - A real blank is U+0020; an unmapped or glyphless cluster contributes no
   invented scalar. `ActualText` is emitted once. Geometry-only formula lines
   do not contribute characters or line breaks.

@@ -772,11 +772,17 @@ QW_API QwStatus qw_pdf_view_font_is_type3(const QwPdfViewDoc *doc,
                                           size_t page_index,
                                           const char *font_name,
                                           int *out_is_type3);
+QW_API QwStatus qw_pdf_view_font_is_type3_in_scope(
+    const QwPdfViewDoc *doc, const QwPdfViewScope *scope,
+    const char *font_name, int *out_is_type3);
 
 QW_API QwStatus qw_pdf_view_type3_glyph(const QwPdfViewDoc *doc,
                                         size_t page_index,
                                         const char *font_name, uint32_t code,
                                         QwPdfViewType3Glyph *out_glyph);
+QW_API QwStatus qw_pdf_view_type3_glyph_in_scope(
+    const QwPdfViewDoc *doc, const QwPdfViewScope *scope,
+    const char *font_name, uint32_t code, QwPdfViewType3Glyph *out_glyph);
 
 /* Embedded font program of a page font resource (FontFile/FontFile2/FontFile3),
  * decoded and owned by the document arena. */
@@ -863,6 +869,9 @@ QW_API QwStatus qw_pdf_view_font_advance(const QwPdfViewDoc *doc,
                                          size_t page_index,
                                          const char *font_name, uint32_t code,
                                          uint16_t *out_advance);
+QW_API QwStatus qw_pdf_view_font_advance_in_scope(
+    const QwPdfViewDoc *doc, const QwPdfViewScope *scope,
+    const char *font_name, uint32_t code, uint16_t *out_advance);
 
 QW_API QwStatus qw_pdf_view_font_program(const QwPdfViewDoc *doc,
                                          size_t page_index,
@@ -999,6 +1008,24 @@ QW_API void qw_pdf_view_release(QwPdfViewDoc *doc);
 QW_API void qw_pdf_view_close(QwPdfViewDoc *doc);
 
 /*
+ * A weak observation of final release, for caches associated with a live
+ * handle. The caller must hold a reference while registering. Installation
+ * returns NULL for invalid arguments or allocation failure. A successful
+ * observation does not retain the handle. The final releasing thread calls
+ * notify(context) once unless the observation was removed first. Callbacks
+ * must be short, must not use the dying handle, and must not unregister
+ * themselves or wait for another observer.
+ *
+ * The caller owns the returned token. Unwatch it exactly once, even after
+ * notification. Unwatch accepts NULL and waits for an in-flight callback
+ * before it returns. Keep the callback code and context live until then.
+ */
+typedef struct QwPdfViewReleaseWatch QwPdfViewReleaseWatch;
+QW_API QwPdfViewReleaseWatch *qw_pdf_view_watch_release(
+    const QwPdfViewDoc *doc, void (*notify)(void *), void *context);
+QW_API void qw_pdf_view_unwatch_release(QwPdfViewReleaseWatch *watch);
+
+/*
  * Cooperative cancellation and single-operation lifecycle.
  *
  * Long renders can be cancelled from another thread. The application creates
@@ -1126,6 +1153,10 @@ QW_API size_t qw_pdf_view_repair_count(const QwPdfViewDoc *doc);
  * Returns zero for NULL.
  */
 QW_API size_t qw_pdf_view_document_bytes(const QwPdfViewDoc *doc);
+
+/* Monotonic handle identity assigned at open and never reused across opens,
+ * even if the allocator reuses the same address. Returns zero for NULL. */
+QW_API uint64_t qw_pdf_view_document_serial(const QwPdfViewDoc *doc);
 
 /* Current encryption state. */
 QW_API QwPdfViewLockState qw_pdf_view_lock_state(const QwPdfViewDoc *doc);

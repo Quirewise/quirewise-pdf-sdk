@@ -5,7 +5,7 @@ English · [简体中文](README.zh-CN.md)
 Open PDF documents, inspect page geometry and metadata, read text with reading
 order, search, select, copy, map coordinates and render RGBA pages through the
 Quirewise shared library. The package targets **shared-library ABI 3** and the
-**0.65.0** SDK; Flutter is optional.
+**0.66.0** SDK; Flutter is optional.
 
 The native library is `quirewise.dll` (Windows x64) or `libquirewise.so` (Linux
 x64) from the matching native release. Pin the Dart package and the native
@@ -17,7 +17,7 @@ dependencies:
   quirewise_pdf:
     git:
       url: https://github.com/Quirewise/quirewise-pdf-sdk.git
-      ref: native-v<release>
+      ref: v0.66.0
       path: bindings/dart
 ```
 
