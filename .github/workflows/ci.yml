@@ -52,6 +52,11 @@ jobs:
           python3 native/tools/clone_quirewise.py --lock native/components.lock.json
       - name: Test and install optional rendering and layout components
         run: bash native/tools/check_components.sh .native/src build-components
+      - name: Check sustained cancellation pressure on Darwin
+        if: runner.os == 'macOS' && !cancelled()
+        env:
+          QW_PDF_RASTER_CANCEL_DATA_DIR: ${{ github.workspace }}/raster/tests/data/cancel
+        run: build-components/raster/quirewise_pdf_raster_cancel_stress --rounds 300
       - name: Verify the native ABI, rendering and user font selection
         run: |
           cmake -S native -B build-reader -DCMAKE_BUILD_TYPE=Release \

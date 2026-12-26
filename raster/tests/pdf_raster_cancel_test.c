@@ -618,8 +618,10 @@ static void test_inprogress(void) {
     run_inthing_cancel_case("vector-heavy.pdf", 0u, 2.0, 0, 40, 100.0,
                             "vector-raster");
     /* render-heavy: the interpreter polls per token; cancel before the
-     * display list is handed to the rasteriser. */
-    run_inthing_cancel_case("render-heavy.pdf", 0u, 1.0, 1, 30, 100.0,
+     * display list is handed to the rasteriser. A fast interpreter can
+     * finish this fixture within 30 ms. As in the pressure test, request
+     * cancellation 10 ms after observing RUNNING. */
+    run_inthing_cancel_case("render-heavy.pdf", 0u, 1.0, 1, 10, 100.0,
                             "render-phase");
 }
 

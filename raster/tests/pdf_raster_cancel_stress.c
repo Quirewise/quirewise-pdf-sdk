@@ -422,7 +422,8 @@ int main(int argc, char **argv) {
     for (i = 0; i < warmup; ++i) {
         CycleResult warm;
         memset(&warm, 0, sizeof(warm));
-        run_cycle(scan, vector, render, 1, 1.0, &warm);
+        /* Exercise the same pixel allocation size as the measured cycles. */
+        run_cycle(scan, vector, render, 1, scale_vector, &warm);
     }
     handles_start = sample_handles();
     sample_memory(&rss_start, &peak_start);
