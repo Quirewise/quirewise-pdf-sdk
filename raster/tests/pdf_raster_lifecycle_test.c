@@ -27,6 +27,9 @@
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include "darwin_memory.h"
+#endif
 #endif
 
 #include "quirewise/pdf_raster/pdf_raster.h"
@@ -57,7 +60,11 @@ static long sample_handles(void) {
     if (!GetProcessHandleCount(GetCurrentProcess(), &count)) return -1;
     return (long)count;
 #else
+#if defined(__APPLE__)
+    DIR *dir = opendir("/dev/fd");
+#else
     DIR *dir = opendir("/proc/self/fd");
+#endif
     long count = 0;
     struct dirent *entry;
     if (dir == NULL) return -1;
@@ -85,6 +92,8 @@ static void sample_memory(long *rss_kb, long *peak_kb) {
             *peak_kb = (long)(counters.PeakWorkingSetSize / 1024u);
         }
     }
+#elif defined(__APPLE__)
+    *rss_kb = darwin_resident_kb(peak_kb);
 #else
     {
         FILE *file = fopen("/proc/self/status", "r");

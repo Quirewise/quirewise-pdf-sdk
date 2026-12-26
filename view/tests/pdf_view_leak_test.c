@@ -54,7 +54,11 @@ static long sample_handles(void) {
     }
     return (long)count;
 #else
+#if defined(__APPLE__)
+    DIR *dir = opendir("/dev/fd");
+#else
     DIR *dir = opendir("/proc/self/fd");
+#endif
     long count = 0;
     struct dirent *entry;
     if (dir == NULL) {

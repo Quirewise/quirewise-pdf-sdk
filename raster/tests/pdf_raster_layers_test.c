@@ -8,6 +8,9 @@
 #include <psapi.h>
 #else
 #include <unistd.h>
+#if defined(__APPLE__)
+#include "darwin_memory.h"
+#endif
 #endif
 
 /* ASan shadow/quarantine growth is observed in process-private pages even
@@ -31,6 +34,8 @@ static long private_kb(void) {
         return -1;
     }
     return (long)(counters.PrivateUsage / 1024u);
+#elif defined(__APPLE__)
+    return darwin_resident_kb(NULL);
 #else
     FILE *file = fopen("/proc/self/statm", "r");
     long size = 0;
