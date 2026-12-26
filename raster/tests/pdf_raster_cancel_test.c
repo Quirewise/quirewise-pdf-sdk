@@ -538,7 +538,9 @@ static void run_inthing_cancel_case(const char *name, size_t page,
     check(wait_for_waiting_state(op, 5000), "operation reaches RUNNING");
 #if defined(__APPLE__)
     /* Short jobs can finish before a delayed request on Apple silicon. */
-    delay_ms = 1;
+    if (render_only || strcmp(name, "scan-large.pdf") == 0) {
+        delay_ms = 1;
+    }
 #endif
     if (delay_ms > 0) {
         sleep_ms(delay_ms);
@@ -627,10 +629,8 @@ static void test_inprogress(void) {
     run_inthing_cancel_case("vector-heavy.pdf", 0u, 2.0, 0, 40, 100.0,
                             "vector-raster");
     /* render-heavy: the interpreter polls per token; cancel before the
-     * display list is handed to the rasteriser. A fast interpreter can
-     * finish this fixture within 30 ms. As in the pressure test, request
-     * cancellation 10 ms after observing RUNNING. */
-    run_inthing_cancel_case("render-heavy.pdf", 0u, 1.0, 1, 10, 100.0,
+     * display list is handed to the rasteriser. */
+    run_inthing_cancel_case("render-heavy.pdf", 0u, 1.0, 1, 30, 100.0,
                             "render-phase");
 }
 

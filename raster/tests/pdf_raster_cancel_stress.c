@@ -281,7 +281,13 @@ static double cancel_in_progress(const QwPdfViewDoc *doc, size_t page,
         qw_pdf_view_op_release(op);
         return -1.0;
     }
+#if defined(__APPLE__)
+    /* The render-only stream can finish within 10 ms on Apple silicon.
+     * Keep the vector raster delay and the RUNNING prerequisite intact. */
+    sleep_ms(render_only ? 1 : 10);
+#else
     sleep_ms(10);
+#endif
     start = now_ms();
     accepted = qw_pdf_view_op_cancel(op);
     thread_join(thread);
@@ -289,6 +295,11 @@ static double cancel_in_progress(const QwPdfViewDoc *doc, size_t page,
         double latency = now_ms() - start;
         int state = 0;
         int status = 0;
+        if (worker.status != QW_STATUS_ERR_CANCELLED) {
+            fprintf(stderr, "unexpected completion: render_only=%d scale=%.1f "
+                    "accepted=%d status=%d latency_ms=%.2f\n",
+                    render_only, scale, accepted, worker.status, latency);
+        }
         check(accepted == QW_PDF_VIEW_CANCEL_ACCEPTED ||
                   accepted == QW_PDF_VIEW_CANCEL_ALREADY_REQUESTED,
               "in-progress cancel accepted");
