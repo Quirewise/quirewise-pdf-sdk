@@ -472,6 +472,76 @@ static void test_ocg_objects(void) {
     qw_pdf_view_close(doc);
 }
 
+/* Change only the layer visibility and rectangle extents in memory.
+ * Equal-length edits preserve all xref offsets and the tile stream length. */
+static void test_tiled_layer_coverage(void) {
+    unsigned char input[2048];
+    const char *path = fixture_path("ocg-pattern.pdf");
+    FILE *file = path ? fopen(path, "rb") : NULL;
+    size_t size, i, toggle = 0, matches = 0;
+    int gaps, visible;
+    CHECK(file != NULL, "open the optional-content tile fixture");
+    if (!file) return;
+    size = fread(input, 1, sizeof(input), file);
+    fclose(file);
+    for (i = 0; i + 4 <= size; ++i) {
+        if (memcmp(input + i, "/OFF", 4) == 0) {
+            toggle = i;
+            ++matches;
+        }
+    }
+    CHECK(size < sizeof(input) && matches == 1, "unique layer toggle");
+    if (size == sizeof(input) || matches != 1) return;
+    for (gaps = 0; gaps < 2; ++gaps) {
+        if (gaps) {
+            matches = 0;
+            for (i = 0; i + 10 <= size; ++i) {
+                if (memcmp(input + i, "10 10 re f", 10) == 0) {
+                    memcpy(input + i, " 6  4 re f", 10);
+                    ++matches;
+                }
+            }
+            CHECK(matches == 2, "resize both layer rectangles");
+            if (matches != 2) return;
+        }
+        for (visible = 0; visible < 2; ++visible) {
+            QwPdfViewDoc *doc = NULL;
+            QwPdfRasterImage image = {0};
+            QwPdfRasterOptions options;
+            size_t mismatches = 0;
+            int x, y;
+            memcpy(input + toggle, visible ? "/ON " : "/OFF", 4);
+            CHECK(qw_pdf_view_open_memory(input, size, NULL, &doc, NULL) ==
+                  QW_STATUS_OK && doc, "open in-memory tile variant");
+            if (!doc) continue;
+            qw_pdf_raster_options_init(&options);
+            options.scale = 1.0;
+            CHECK(qw_pdf_raster_page(doc, 0, &options, &image) == QW_STATUS_OK &&
+                  image.width == 100 && image.height == 60 &&
+                  image.bytes == 24000 && image.pixels && !image.truncated,
+                  "render all sixty pattern cells");
+            if (image.pixels && image.width == 100 && image.height == 60 &&
+                image.bytes == 24000) {
+                for (y = 0; y < 60; ++y) {
+                    for (x = 0; x < 100; ++x) {
+                        const uint8_t *p = pixel_at(&image, x, y);
+                        int ink = !gaps || (x % 10 < 6 && (59 - y) % 10 < 4);
+                        if (p[0] != (ink && visible ? 0 : 255) ||
+                            p[1] != (ink ? 0 : 255) ||
+                            p[2] != (ink && !visible ? 0 : 255) || p[3] != 255)
+                            ++mismatches;
+                    }
+                }
+                printf("tile coverage: visible=%d gaps=%d mismatches=%zu/6000\n",
+                       visible, gaps, mismatches);
+                CHECK(mismatches == 0, "layer visibility and tile gaps at every pixel");
+            }
+            qw_pdf_raster_image_free(&image);
+            qw_pdf_view_close(doc);
+        }
+    }
+}
+
 static void test_ocg_softmask_pattern(void) {
     QwPdfViewDoc *mask_doc = open_fixture("ocg-softmask.pdf");
     QwPdfViewDoc *pattern_doc = open_fixture("ocg-pattern.pdf");
@@ -861,6 +931,7 @@ int main(void) {
     test_ocg_hidden();
     test_ocg_objects();
     test_ocg_softmask_pattern();
+    test_tiled_layer_coverage();
     test_lab_image();
     test_icc_cmyk();
     test_icc_gray();

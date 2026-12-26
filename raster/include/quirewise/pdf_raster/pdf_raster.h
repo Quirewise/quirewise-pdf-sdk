@@ -217,11 +217,15 @@ QW_API void qw_pdf_raster_image_free(QwPdfRasterImage *image);
  * budget evicts least-recently-used entries immediately. By default entries
  * are content-addressed and may be reused across documents on the same
  * thread; set_document_bound(1) opts into document scope: entries belong to
- * the document that stored them and are dropped (counted in
- * document_changes) when the calling thread renders another document, or
- * observes its handle/page count/arena growth/lock state change. Toggling the
- * mode clears this thread's entries. These controls never change rendered
- * pixels or codec error handling.
+ * the document that stored them. Final release of the document synchronously
+ * frees every bound image store, even on a different thread. A non-final
+ * release leaves the cache intact. The next bind to a different serial, a
+ * page-count or lock-state change, or an arena reset counts as a document
+ * change. A missing handle or a failed observation uses one-shot decoding.
+ * Toggling the mode clears this thread's entries. A small TLS binding and
+ * weak token may remain until the next bind, clear or thread exit. They are
+ * excluded from occupied_bytes. Keep the SDK loaded until all rendering
+ * threads have exited or cleared their caches and all calls have returned.
  */
 typedef struct QwPdfRasterImageCacheStats {
     size_t struct_size;       /* caller sets to sizeof(...) before the call */

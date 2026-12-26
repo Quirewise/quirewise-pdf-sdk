@@ -102,11 +102,20 @@ CTM。端色之外还有 `stops/ramps` 表：FunctionType 3（stitching）按线
 
 ## 平铺图案
 
-`/P scn` 记录 `QwPdfRenderPattern`（bbox、XStep/YStep、Matrix、
-PaintType），图案内容在图案空间解释一次并记为 op 区间；FILL/STROKE 的
-`pattern_index` 指向图案表（-1 为纯色）。消费者按步距重复该区间并裁剪到
-路径。PaintType 1（着色）与 PaintType 2（未着色）均支持：未着色图案把 `scn`
-的颜色分量写成瓦片区间首个 `SET_FILL_COLOR`，重复平铺时按使用时的颜色绘制。
+`scn` 与 `SCN` 分别选择填充和描边图案，`q` 与 `Q` 保存和恢复两项选择。
+`QwPdfRenderPattern` 记录边界框、步长、矩阵、着色类型和瓦片指令区间。
+页面回放必须跳过这些定义，即使后续没有绘制使用它们。
+图案内容可继续选择嵌套图案：外层条目先登记，内层条目随后追加并把区间嵌在外层
+区间内；深度上限 8，自引用在达到上限时以 RESOURCE_LIMIT 失败。选择图案时记录
+调用前的条目索引，不能假定最后追加的条目就是被选中的外层图案。
+图案作用域内的 Type3 字体通过当前资源域解析，其 CharProc 直接解释为该图案的
+绘制指令，因而无需开启文字回放开关。
+
+读取 `pattern_index` 前先检查 `pattern_count`。无表时实色绘制保留旧值 0。
+有表时 -1 表示实色，非负值为从 0 开始的图案索引。显示列表可以记录未着色
+瓦片的调用方颜色。旧 CPU 仅回放有色矩形瓦片填充；启用 Graphics 时适配器把
+定义区间转换为 `QgrPatternResource` 并输出 FILL_PATTERN/STROKE_PATTERN，由
+Render 分派 Raster 后端。详见[平铺契约](../docs/TILING-PATTERNS.md)。
 
 ## 网格阴影
 
@@ -114,6 +123,30 @@ PaintType），图案内容在图案空间解释一次并记为 op 区间；FILL
 `mesh_vertices`（位置 + RGB）与 `mesh_triangles`（索引）表，op 记录区间；
 消费者按三角形做 Gouraud 插值。type 5 按 /VerticesPerRow 展开为格点三角形；
 type 6（Coons）与 type 7（张量补丁）均按 6×6 采样细分为三角形。
+
+## 可选 Graphics 显示列表输出
+
+当 `QUIREWISE_PDF_SDK_USE_GRAPHICS=ON`（顶层 `QUIREWISE_PDF_SDK_USE_GRAPHICS`，
+`Quirewise::Graphics` 由 `QUIREWISE_GRAPHICS_SOURCE_DIR` 源码树或已安装包提供）
+时，Render 自身编译并导出内部单一适配器（`src/pdf_render_graphics_adapter.c`），
+安装公开头 `quirewise/pdf_render/pdf_render_graphics.h` 并在共享库导出：
+
+- `qw_pdf_display_list_to_graphics(list, borrow_images, &out)`：把已解释的
+  `QwPdfDisplayList` 转为冻结的独立 `QgrDisplayList`；`borrow_images==0` 深拷贝
+  每个图像条目的载荷/遮罩/媒体类型，非 0 借用 PDF 显示列表的只读存储（调用方
+  须在释放 PDF 列表前销毁 Graphics 列表，Raster 路由即如此使用）。渐变 stops 与
+  网格数组两种策略下均按值复制。不支持 op、未平衡状态 fail-closed 返回
+  `QW_STATUS_ERR_UNSUPPORTED` 且不返回部分列表；OOM 单独返回；NULL 参数返回
+  `QW_STATUS_ERR_INVALID_ARGUMENT` 并清零输出。
+- `qw_pdf_render_page_to_graphics(doc, page, purpose, &out, diagnostics)`：以
+  `purpose` 语义解释页面（过滤规则同 `qw_pdf_render_page_for_purpose`），转换时
+  深拷贝图像并在返回前释放中间 PDF 列表；诊断结构透传。渲染错误原样返回，
+  Graphics 子集之外的内容返回 `QW_STATUS_ERR_UNSUPPORTED` 且输出为 NULL。
+
+该公开输出与 Raster 的 Graphics 路由共用同一转换函数，不再各自编译适配器副本；
+默认 OFF 构建不编译适配器、不安装该头、不导出符号。Render 包配置在 ON 时添加
+`find_dependency(QuirewiseGraphics CONFIG)`；共享库导出表见
+`cmake/quirewise_pdf_render_graphics.{map,def}`。
 
 ## 回归基线
 

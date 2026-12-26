@@ -207,7 +207,8 @@ QW_PDF_RASTER_LOCAL void qw_raster_ctx_release(RasterCtx *ctx);
 QW_PDF_RASTER_LOCAL int qw_raster_push(RasterCtx *ctx, double x, double y);
 QW_PDF_RASTER_LOCAL void qw_raster_save_state(RasterCtx *ctx);
 QW_PDF_RASTER_LOCAL void qw_raster_restore_state(RasterCtx *ctx);
-/* Transparency-group transaction: begin installs a transparent/isolated or
+/* Transparency-group transaction shared by the legacy executor and the
+ * optional Graphics replay: begin installs a transparent/isolated or
  * backdrop-seeded group buffer (knockout additionally snapshots the backdrop),
  * end composites it back with the invoking state's alpha/blend. The knockout
  * helpers wrap a single paint while inside a knockout group. */
@@ -238,6 +239,35 @@ QW_PDF_RASTER_LOCAL void qw_image_cache_set_document_bound(int enabled);
 QW_PDF_RASTER_LOCAL void qw_image_cache_reset_stats(void);
 QW_PDF_RASTER_LOCAL void qw_image_cache_stats(QwImageDecodeStats *out);
 QW_PDF_RASTER_LOCAL void qw_image_cache_release(void);
+#ifdef QUIREWISE_PDF_USE_GRAPHICS
+struct QwPdfGraphicsOutlineCache;
+QW_PDF_RASTER_LOCAL void qw_glyph_outline_cache_init(
+    RasterCtx *ctx, struct QwPdfGraphicsOutlineCache *cache);
+struct QgrDisplayList;
+typedef struct QwRasterGraphicsStats {
+    uint64_t attempts;
+    uint64_t accepted;
+    uint64_t fallbacks;
+    size_t commands;
+    size_t images;
+    size_t borrowed_images;
+    int enabled;
+} QwRasterGraphicsStats;
+
+QW_PDF_RASTER_LOCAL QwStatus qw_raster_graphics_attempt(
+    RasterCtx *ctx, const QwPdfDisplayList *pdf);
+QW_PDF_RASTER_LOCAL void qw_raster_graphics_set_enabled(int enabled);
+QW_PDF_RASTER_LOCAL void qw_raster_graphics_set_text_enabled(int enabled);
+QW_PDF_RASTER_LOCAL void qw_raster_graphics_reset_stats(void);
+QW_PDF_RASTER_LOCAL void qw_raster_graphics_stats(QwRasterGraphicsStats *out);
+/* Wrap an existing page RasterCtx for one generic Render replay. The wrapper
+ * owns only its temporary image views; detach writes the mutated RasterCtx
+ * back and never releases caller-owned pixels/scratch. */
+QW_PDF_RASTER_LOCAL QwStatus qw_raster_render_backend_attach(
+    RasterCtx *raster, const struct QgrDisplayList *graphics,
+    void **out_ctx);
+QW_PDF_RASTER_LOCAL void qw_raster_render_backend_detach(void *ctx);
+#endif
 QW_PDF_RASTER_LOCAL int qw_glyph_placement(
     RasterCtx *ctx, const QwPdfRenderOp *op,
     const QwPdfRenderFontEntry *font, const QwPdfRenderGlyph *glyph,
@@ -255,6 +285,17 @@ QW_PDF_RASTER_LOCAL void qw_raster_glyph_path(
     RasterCtx *ctx, const QwPdfRenderOp *op, const QwPdfRenderFontEntry *font,
     const QwPdfRenderGlyph *glyph, double origin_x, double size,
     int paint_stroke);
+/* Generic glyph-run cache parity: same Coverage slots/keys as legacy layout
+ * text when the producer supplies the resolved font program identity. */
+QW_PDF_RASTER_LOCAL int qw_generic_glyph_placement(
+    RasterCtx *ctx, const QwPdfRenderMatrix *combined, uint64_t font_hash,
+    size_t font_size, uint32_t gid, uint32_t advance_1000,
+    double stroke, GlyphPlacement *pos);
+QW_PDF_RASTER_LOCAL void qw_glyph_apply_cached(RasterCtx *ctx,
+                                               RasterBounds bounds,
+                                               const double *rgb, double alpha);
+QW_PDF_RASTER_LOCAL void qw_glyph_text_clip_begin(RasterCtx *ctx);
+QW_PDF_RASTER_LOCAL void qw_glyph_text_clip_finish(RasterCtx *ctx);
 
 /* Colour and blend helpers shared by the path, paint and group units. */
 QW_PDF_RASTER_LOCAL uint8_t qw_raster_channel(double value);
@@ -293,6 +334,9 @@ QW_PDF_RASTER_LOCAL void qw_raster_paint(RasterCtx *ctx,
                                          const QwPdfRenderOp *op, int rule,
                                          const double *rgb, double alpha,
                                          int clip);
+QW_PDF_RASTER_LOCAL QwStatus qw_raster_pattern_fill(
+    RasterCtx *ctx, const QwPdfDisplayList *list, const QwPdfRenderOp *op,
+    size_t *work);
 QW_PDF_RASTER_LOCAL void qw_raster_clip(RasterCtx *ctx,
                                         const QwPdfRenderOp *op, int rule);
 QW_PDF_RASTER_LOCAL void qw_raster_image(RasterCtx *ctx,
@@ -311,5 +355,8 @@ QW_PDF_RASTER_LOCAL void qw_raster_mesh(RasterCtx *ctx,
                                         const QwPdfDisplayList *list);
 QW_PDF_RASTER_LOCAL void qw_raster_stroke(RasterCtx *ctx,
                                           const QwPdfRenderOp *op);
+QW_PDF_RASTER_LOCAL int qw_raster_stroke_mask(
+    RasterCtx *ctx, const QwPdfRenderOp *op, int rule, uint8_t *mask,
+    RasterBounds *bounds);
 
 #endif /* QW_PDF_RASTER_PRIVATE_H */

@@ -10,14 +10,17 @@
     qw_pdf_view_cancel_requested;
     qw_pdf_view_close;
     qw_pdf_view_document_bytes;
+    qw_pdf_view_document_serial;
     qw_pdf_view_error_action;
     qw_pdf_view_extgstate_in_scope;
     qw_pdf_view_font_advance;
+    qw_pdf_view_font_advance_in_scope;
     qw_pdf_view_font_cid_gid;
     qw_pdf_view_font_diagnostics_free;
     qw_pdf_view_font_glyph_name;
     qw_pdf_view_font_is_type0;
     qw_pdf_view_font_is_type3;
+    qw_pdf_view_font_is_type3_in_scope;
     qw_pdf_view_font_options;
     qw_pdf_view_font_options_init;
     qw_pdf_view_font_program;
@@ -153,7 +156,10 @@
     qw_pdf_view_text_width;
     qw_pdf_view_text_width_in_scope;
     qw_pdf_view_type3_glyph;
+    qw_pdf_view_type3_glyph_in_scope;
     qw_pdf_view_unlock;
+    qw_pdf_view_unwatch_release;
+    qw_pdf_view_watch_release;
   local:
     *;
 };

@@ -1,8 +1,38 @@
 # Changelog
 
-## 0.65.0
+## Unreleased - final release observation
 
-Resolve an image XObject in its resource scope without decoding its pixels. The object number and generation allow reuse for the lifetime of a document. A zero pair identifies a resource that cannot be shared by identity.
+- Added `qw_pdf_view_watch_release` and `qw_pdf_view_unwatch_release` for weak
+  cache bindings. Observers run synchronously on the final releasing thread.
+  Removing a token waits for a running callback without retaining the handle.
+
+## Unreleased - document serial identity
+
+- Added additive `qw_pdf_view_document_serial(doc)`: a process-monotonic handle
+  identity assigned at open, never reused across opens even when the allocator
+  reuses the address; NULL returns 0. Windows `.def` and ELF `.map` export lists
+  updated. The Raster image cache's optional document-bound mode and the
+  document-scoped glyph cache record this serial so a closed/reopened handle
+  cannot inherit the old document's entries.
+
+## Unreleased - scope-aware Type3 fonts
+
+- Added additive `qw_pdf_view_font_is_type3_in_scope`,
+  `qw_pdf_view_type3_glyph_in_scope` and
+  `qw_pdf_view_font_advance_in_scope`. They resolve Type3 dictionaries,
+  decoded CharProcs/FontMatrix and simple-font advance widths in any active
+  resource scope (pattern, form or page), with the same lock/security checks
+  as the page-level helpers. Existing page-level APIs are unchanged; export
+  lists are updated for Windows `.def` and ELF `.map`.
+
+## Unreleased - 2026-12-23
+
+- Opt-in Unicode search normalization (`QUIREWISE_PDF_SDK_USE_UNICODE=ON`,
+  default OFF): `pdf_view_text_norm.c` folds each atom with the standalone
+  Unicode package's NFKC casefold scalar mapping and canonical decomposition,
+  uses Unicode White_Space, and keeps the historic optional-diacritic policy
+  for Latin-1 folding. Source spans are preserved across expansions. Adds no
+  public header/API/ABI change; OFF keeps the legacy tables and output.
 
 ## 0.58.0 - 2026-12-11
 

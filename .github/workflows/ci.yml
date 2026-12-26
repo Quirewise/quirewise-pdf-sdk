@@ -34,3 +34,28 @@ jobs:
           cmake -S "$root/quirewise-pdf-sdk" -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON "${args[@]}"
           cmake --build build --parallel 3
           ctest --test-dir build --no-tests=error --output-on-failure
+
+  components:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch and verify public source revisions
+        run: |
+          python3 native/tools/clone_quirewise.py
+          python3 native/tools/clone_quirewise.py --lock native/components.lock.json
+      - name: Test and install optional rendering and layout components
+        run: bash native/tools/check_components.sh .native/src build-components
+      - name: Verify the native ABI, rendering and user font selection
+        run: |
+          cmake -S native -B build-reader -DCMAKE_BUILD_TYPE=Release \
+            -DQUIREWISE_SRC_DIR="$PWD/.native/src" -DQUIREWISE_VIEW_BUILD_TESTS=ON \
+            -DQUIREWISE_VIEW_TEST_FONT_DIR="$PWD/.native/src/quirewise-pdf/assets"
+          cmake --build build-reader --parallel 3
+          ctest --test-dir build-reader --no-tests=error --output-on-failure

@@ -3,7 +3,7 @@
 [English](README.md) · 简体中文
 
 通过 Quirewise 共享库打开 PDF、读取页面几何与元数据、按阅读顺序读取文本、搜索、
-选择、复制、映射坐标并渲染 RGBA 页面。本包面向**共享库 ABI 3** 与 **0.65.0**
+选择、复制、映射坐标并渲染 RGBA 页面。本包面向**共享库 ABI 3** 与 **0.66.0**
 SDK；Flutter 可选。
 
 动态库为 Windows x64 的 `quirewise.dll` 或 Linux x64 的 `libquirewise.so`，须与
@@ -15,7 +15,7 @@ dependencies:
   quirewise_pdf:
     git:
       url: https://github.com/Quirewise/quirewise-pdf-sdk.git
-      ref: native-v<release>
+      ref: v0.66.0
       path: bindings/dart
 ```
 

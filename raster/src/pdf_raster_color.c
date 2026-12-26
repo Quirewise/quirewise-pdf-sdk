@@ -11,6 +11,25 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef QUIREWISE_PDF_USE_RASTER
+#include "quirewise/raster/raster.h"
+#endif
+
+#ifdef QUIREWISE_PDF_USE_COLOR
+
+#include "quirewise/color/color.h"
+
+uint8_t qw_raster_channel(double value) {
+    return qwc_channel_u8(value);
+}
+
+void qw_raster_blend_mode(int mode, const double backdrop[3],
+                          const double source[3], double out[3]) {
+    qwc_blend_rgb(mode, backdrop, source, out);
+}
+
+#else
+
 uint8_t qw_raster_channel(double value) {
     double scaled = value * 255.0 + 0.5;
     if (scaled <= 0.0) return 0u;
@@ -210,6 +229,8 @@ void qw_raster_blend_mode(int mode, const double backdrop[3],
     }
 }
 
+#endif /* QUIREWISE_PDF_USE_COLOR */
+
 void qw_raster_blend(RasterCtx *ctx, int x, int y, const double rgb[3],
                             int coverage) {
     size_t offset;
@@ -235,6 +256,13 @@ void qw_raster_blend(RasterCtx *ctx, int x, int y, const double rgb[3],
     }
     alpha = coverage;
     pixel = ctx->pixels + offset * 4u;
+#ifdef QUIREWISE_PDF_USE_RASTER
+    if ((ctx->blend_mode == QW_PDF_BLEND_NORMAL ||
+         ctx->blend_mode == QW_PDF_BLEND_UNKNOWN) &&
+        qwr_blend_rgba8_inline(pixel, rgb, alpha)) {
+        return;
+    }
+#endif
     pixel[3] = (uint8_t)(alpha + pixel[3] * (255 - alpha) / 255);
     if (ctx->blend_mode != QW_PDF_BLEND_NORMAL &&
         ctx->blend_mode != QW_PDF_BLEND_UNKNOWN) {

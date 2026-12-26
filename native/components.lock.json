@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "updated": "2026-12-26",
+  "note": "Additional public sources for opt-in component builds.",
+  "repos": [
+    {
+      "name": "quirewise-ir",
+      "commit": "b78748641a7a33cbb0f5fff334f1e35a8b4ac0e8"
+    },
+    {
+      "name": "quirewise-geometry",
+      "commit": "5fa0afc64da35072c60a266c7cf2b6d6d5777432"
+    },
+    {
+      "name": "quirewise-unicode",
+      "commit": "fc97dd2ff6bd7b27941b99024413a353a93d1b9d"
+    },
+    {
+      "name": "quirewise-shaping",
+      "commit": "0c51e1cc650d7cde9230def9f518297c1facdcff"
+    },
+    {
+      "name": "quirewise-font",
+      "commit": "82296d8bade0617dcf8f6388fb8ddade49739c96"
+    },
+    {
+      "name": "quirewise-layout",
+      "commit": "5922db74881f2ef5b7e9db2b6493c0d93d7a4d9b"
+    },
+    {
+      "name": "quirewise-color",
+      "commit": "f1f24cce76658289c9a77dd2c9bce00b6497a838"
+    },
+    {
+      "name": "quirewise-raster",
+      "commit": "cdad0cc648811edaa0e65a118507f397e784b9aa"
+    },
+    {
+      "name": "quirewise-graphics",
+      "commit": "2c0b1d841c35046cfd42c9c161a42f5db35a509b"
+    },
+    {
+      "name": "quirewise-render",
+      "commit": "f7e20f977dcd7e14018d7b254e9eab86bfce7fd9"
+    }
+  ]
+}

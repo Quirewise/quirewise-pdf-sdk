@@ -20,6 +20,7 @@
 #endif
 
 #define QW_PDF_MAX_OPS ((size_t)1000000u)
+#define QW_PDF_MAX_PATTERN_DEPTH 8u
 
 #include "pdf_render_lexer.h"
 
@@ -57,6 +58,8 @@ typedef struct QwPdfGraphicsState {
     double horizontal_scale;
     double rise;
     int text_render_mode;
+    int fill_pattern;
+    int stroke_pattern;
 } QwPdfGraphicsState;
 
 /*
@@ -140,7 +143,7 @@ typedef struct QwPdfInterpreter {
     QwPdfRenderPattern *patterns;
     size_t pattern_count;
     size_t pattern_capacity;
-    int current_pattern;
+    QwStatus pattern_status;
     size_t pattern_depth;
     QwPdfRenderStop *stops;
     size_t stop_count;
@@ -208,10 +211,10 @@ QW_PDF_RENDER_LOCAL int qw_pdf_emit_ramp(QwPdfInterpreter *interpreter,
 QW_PDF_RENDER_LOCAL void qw_pdf_emit_mesh(QwPdfInterpreter *interpreter,
                                           const char *name);
 QW_PDF_RENDER_LOCAL int qw_pdf_blend_mode_from_name(const char *name);
-QW_PDF_RENDER_LOCAL void qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
-                                             const char *name,
-                                             const double *color,
-                                             size_t color_components);
+QW_PDF_RENDER_LOCAL QwStatus qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
+                                                 const char *name,
+                                                 const double *color,
+                                                 size_t color_components);
 QW_PDF_RENDER_LOCAL void qw_pdf_paint_color_to_rgb(const double *color,
                                                    size_t components,
                                                    double rgb[3]);
@@ -232,10 +235,10 @@ QW_PDF_RENDER_LOCAL int qw_pdf_emit_ramp(QwPdfInterpreter *interpreter,
 QW_PDF_RENDER_LOCAL void qw_pdf_emit_mesh(QwPdfInterpreter *interpreter,
                                           const char *name);
 QW_PDF_RENDER_LOCAL int qw_pdf_blend_mode_from_name(const char *name);
-QW_PDF_RENDER_LOCAL void qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
-                                             const char *name,
-                                             const double *color,
-                                             size_t color_components);
+QW_PDF_RENDER_LOCAL QwStatus qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
+                                                 const char *name,
+                                                 const double *color,
+                                                 size_t color_components);
 QW_PDF_RENDER_LOCAL void qw_pdf_paint_color_to_rgb(const double *color,
                                                    size_t components,
                                                    double rgb[3]);
@@ -259,10 +262,10 @@ QW_PDF_RENDER_LOCAL int qw_pdf_emit_ramp(QwPdfInterpreter *interpreter,
 QW_PDF_RENDER_LOCAL void qw_pdf_emit_mesh(QwPdfInterpreter *interpreter,
                                           const char *name);
 QW_PDF_RENDER_LOCAL int qw_pdf_blend_mode_from_name(const char *name);
-QW_PDF_RENDER_LOCAL void qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
-                                             const char *name,
-                                             const double *color,
-                                             size_t color_components);
+QW_PDF_RENDER_LOCAL QwStatus qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
+                                                 const char *name,
+                                                 const double *color,
+                                                 size_t color_components);
 QW_PDF_RENDER_LOCAL void qw_pdf_paint_color_to_rgb(const double *color,
                                                    size_t components,
                                                    double rgb[3]);

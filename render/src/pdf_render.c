@@ -120,7 +120,8 @@ static void qw_pdf_emit_fill(QwPdfInterpreter *interpreter, int rule) {
     op = qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_FILL);
     if (op != NULL) {
         op->data.paint.rule = rule;
-        op->data.paint.pattern_index = interpreter->current_pattern;
+        op->data.paint.pattern_index = interpreter->pattern_count
+                                           ? interpreter->state.fill_pattern : 0;
     }
 }
 
@@ -129,7 +130,8 @@ static void qw_pdf_emit_stroke(QwPdfInterpreter *interpreter) {
     qw_pdf_paint_begin(interpreter);
     op = qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_STROKE);
     if (op != NULL) {
-        op->data.paint.pattern_index = interpreter->current_pattern;
+        op->data.paint.pattern_index = interpreter->pattern_count
+                                           ? interpreter->state.stroke_pattern : 0;
     }
 }
 
@@ -145,6 +147,10 @@ static void qw_pdf_set_color(QwPdfInterpreter *interpreter, int fill,
     if (r > 1.0) r = 1.0;
     if (g > 1.0) g = 1.0;
     if (b > 1.0) b = 1.0;
+    if (op != NULL) {
+        if (fill) interpreter->state.fill_pattern = -1;
+        else interpreter->state.stroke_pattern = -1;
+    }
     target[0] = r;
     target[1] = g;
     target[2] = b;
@@ -617,15 +623,25 @@ void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
         if (token.kind != QW_PDF_TOK_OP) {
             continue;
         }
-        if (strcmp(token.text, "q") == 0) {
+        if (interpreter->oc_hidden > 0 &&
+            (strcmp(token.text, "BDC") == 0 || strcmp(token.text, "BMC") == 0)) {
+            /* Inner marked content must not close the hidden parent. */
+            ++interpreter->oc_hidden;
+        } else if (strcmp(token.text, "q") == 0) {
             if (interpreter->depth < QW_PDF_MAX_DEPTH) {
                 interpreter->stack[interpreter->depth++] = interpreter->state;
                 (void)qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_SAVE);
+            } else if (interpreter->pattern_depth) {
+                interpreter->pattern_status = QW_STATUS_ERR_RESOURCE_LIMIT;
+                interpreter->stop = 1;
             }
         } else if (strcmp(token.text, "Q") == 0) {
             if (interpreter->depth > entry_depth) {
                 interpreter->state = interpreter->stack[--interpreter->depth];
                 (void)qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_RESTORE);
+            } else if (interpreter->pattern_depth) {
+                interpreter->pattern_status = QW_STATUS_ERR_UNSUPPORTED;
+                interpreter->stop = 1;
             }
         } else if (strcmp(token.text, "cm") == 0) {
             double a, b, c, d, e, f;
@@ -801,19 +817,35 @@ void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
                                 interpreter->tlm);
             interpreter->tm = interpreter->tlm;
             qw_pdf_show_token(interpreter, &pending);
+        } else if (strcmp(token.text, "cs") == 0 ||
+                   strcmp(token.text, "CS") == 0) {
+            if (!interpreter->oc_hidden) {
+                if (token.text[0] == 'c') interpreter->state.fill_pattern = -1;
+                else interpreter->state.stroke_pattern = -1;
+            }
         } else if (strcmp(token.text, "scn") == 0 ||
                    strcmp(token.text, "SCN") == 0 ||
                    strcmp(token.text, "sc") == 0 ||
                    strcmp(token.text, "SC") == 0) {
             size_t count = interpreter->operand_count;
             if (token.text[2] != '\0' && interpreter->has_pending_name) {
-                qw_pdf_emit_pattern(interpreter, interpreter->pending_name,
-                                    interpreter->operands, count);
+                if (!interpreter->oc_hidden) {
+                    int index = (int)interpreter->pattern_count;
+                    QwStatus status = qw_pdf_emit_pattern(
+                        interpreter, interpreter->pending_name,
+                        interpreter->operands, count);
+                    if (status != QW_STATUS_OK) {
+                        interpreter->pattern_status = status;
+                        interpreter->stop = 1;
+                    } else {
+                        if (token.text[0] == 's') interpreter->state.fill_pattern = index;
+                        else interpreter->state.stroke_pattern = index;
+                    }
+                }
             } else if (count == 1u || count == 3u || count == 4u) {
                 /* Numeric device components, including ICC alternate values. */
                 double rgb[3];
                 qw_pdf_paint_color_to_rgb(interpreter->operands, count, rgb);
-                interpreter->current_pattern = -1;
                 qw_pdf_set_color(interpreter, token.text[0] == 's',
                                  rgb[0], rgb[1], rgb[2]);
             }
@@ -1197,6 +1229,11 @@ void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
         array.size = 0u;
     }
     /* A nested stream must leave its caller's save frame on top. */
+    if (interpreter->pattern_depth && !interpreter->stop &&
+        interpreter->depth > entry_depth) {
+        interpreter->pattern_status = QW_STATUS_ERR_UNSUPPORTED;
+        interpreter->stop = 1;
+    }
     while (interpreter->depth > entry_depth) {
         interpreter->state = interpreter->stack[--interpreter->depth];
         (void)qw_pdf_emit(interpreter, QW_PDF_RENDER_OP_RESTORE);
@@ -1205,6 +1242,8 @@ void qw_pdf_interpret_stream(QwPdfInterpreter *interpreter,
 
 static int qw_pdf_interpret(QwPdfInterpreter *interpreter,
                             const uint8_t *data, size_t size) {
+    interpreter->state.fill_pattern = -1;
+    interpreter->state.stroke_pattern = -1;
     interpreter->state.fill[0] = 0.0;
     interpreter->state.fill[1] = 0.0;
     interpreter->state.fill[2] = 0.0;
@@ -1430,6 +1469,10 @@ static QwStatus qw_pdf_render_page_impl(QwPdfViewDoc *doc, size_t index,
     if (interpreter.cancelled) {
         qw_pdf_display_list_free(out_list);
         return QW_STATUS_ERR_CANCELLED;
+    }
+    if (interpreter.pattern_status != QW_STATUS_OK) {
+        qw_pdf_display_list_free(out_list);
+        return interpreter.pattern_status;
     }
     if (interpreter.op_count >= QW_PDF_MAX_OPS) {
         qw_pdf_display_list_free(out_list);

@@ -287,7 +287,7 @@ class QuirewiseNative {
   /// Reported `qwv_abi_version()`; always [qwvAbiVersion] after construction.
   late final int abiVersion;
 
-  /// `qwv_version_string()`, for example `0.65.0`.
+  /// `qwv_version_string()`, for example `0.66.0`.
   late final String version;
 
   /// `qwv_capabilities()` bit mask.

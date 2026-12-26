@@ -73,6 +73,36 @@ static size_t non_white_pixels(const QwvRasterReport *report) {
     return count;
 }
 
+static uint64_t pixels_fnv(const QwvRasterReport *report) {
+    uint64_t hash = UINT64_C(1469598103934665603);
+    size_t i;
+    for (i = 0u; i < report->bytes; ++i) {
+        hash ^= report->pixels[i];
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+/* The unchanging 9pt/12pt/15pt text page previously differed from the legacy
+ * executor by one coverage step in the 12pt hinted glyph "关". The generic
+ * Graphics path must now produce the exact legacy frame. */
+static void test_hinted_text_equivalence(void) {
+    void *doc = open_named(data_dir(), "interaction/t12_s02_equiv.pdf", NULL);
+    QwvRasterRequest request;
+    QwvRasterReport report;
+    if (doc == NULL)
+        return;
+    init_request(&request);
+    init_report(&report);
+    check(qwv_raster(doc, 0u, &request, &report) == 0 &&
+              report.width == 430 && report.height == 200 &&
+              report.bytes == 344000u && report.pixels != NULL &&
+              pixels_fnv(&report) == UINT64_C(11106183731283340921),
+          "t12 hinted layout text matches legacy pixels byte-for-byte");
+    qwv_raster_free(&report);
+    qwv_close(doc);
+}
+
 static void test_raster_modes(void) {
     char path[1024];
     void *doc;
@@ -509,6 +539,7 @@ static void test_cancellation(void) {
 
 int main(void) {
     test_raster_modes();
+    test_hinted_text_equivalence();
     test_permissions();
     test_cancellation();
     if (failures != 0) {

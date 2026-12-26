@@ -35,9 +35,9 @@ void main() {
   final native = testNative();
 
   group('ABI 3 gate and surface', () {
-    test('reports ABI 3, version 0.65.0 and all 86 public symbols', () {
+    test('reports ABI 3, version 0.66.0 and all 86 public symbols', () {
       expect(native.abiVersion, 3);
-      expect(native.version, '0.65.0');
+      expect(native.version, '0.66.0');
       expect(native.boundSymbols, hasLength(86));
       expect(native.boundSymbols.toSet(), hasLength(86));
       expect(native.boundSymbolCount, 86);

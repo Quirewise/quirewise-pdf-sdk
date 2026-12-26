@@ -96,7 +96,9 @@ be uploaded as a texture or written as PNG by a host.
 与微调强度，颜色及透明度在绘制时应用。裁切过的字形不写入掩码缓存。渲染另一
 文档时释放上一文档的块；预算淘汰或线程/进程结束时释放。当前不随
 `qw_pdf_view_close()` 单独释放，也不受文档 `max_memory` 的 1/16 限制；若需要
-按 view 句柄的生命周期释放，需在公开 view 契约中提供接口。
+按 view 句柄的生命周期释放，需在公开 view 契约中提供接口。句柄重开时
+`qw_pdf_view_document_serial` 的序列号变化也会使旧字形条目在下一次访问时丢弃，
+即使分配器复用了地址。
 
 调用方可通过公开的 `qw_pdf_raster_glyph_cache_set_enabled`、`..._enabled`、
 `..._set_budget`、`..._clear`、`..._reset_stats` 与 `..._stats`（结构
@@ -127,10 +129,100 @@ PDF/view/显示列表指针，也不按资源名或对象号推断内容；因�
 活动条目与字节、淘汰、预算拒绝及文档变更计数；这些函数只影响调用线程，零预算
 恢复 16 MiB 默认值，缩小预算立即按 LRU 淘汰，`reset_stats` 保留开关、预算与
 文档作用域。默认按压缩字节内容寻址、可跨文档复用；`set_document_bound(1)`
-开启文档作用域：条目只属于存入它的文档，调用线程渲染另一文档，或观察到该文档
-句柄/页数/arena 增长/锁状态变化时丢弃全部条目并计 `document_changes`（与字形
-缓存相同的观察口径）；切换该模式会清空当前线程条目。它不是 Image SDK 的跨格式
-解码结果缓存，也不处理多帧选择或跨线程共享。
+开启文档作用域。文档最后一次释放返回前，各线程绑定的图像条目及存储表均已回收。
+仅关闭一个仍有其他引用的句柄时保留缓存。切换到另一文档序列号或观察到页数、
+内存池回退、锁状态变化时计入 `document_changes`。切换模式会清空当前线程条目。
+观察令牌不延长文档寿命，绑定失败或缺少句柄时改为单次解码。
+空闲线程仅保留小型绑定记录和令牌，直到下次绑定、主动清空或线程退出。
+两者不计入 `occupied_bytes`。卸载前须等待调用完成并清空各线程缓存或退出线程。
+它不是 Image SDK 的跨格式解码结果缓存，
+也不处理多帧选择或跨线程共享。
+
+## 可选 Graphics 显示列表消费
+
+当 `QUIREWISE_PDF_SDK_USE_GRAPHICS=ON` 时，raster 会在旧 PDF op 执行器之前
+尝试把 `QwPdfDisplayList` 翻译为独立 `Quirewise::Graphics` 的 `QgrDisplayList`
+并冻结，再由 `pdf_raster_graphics.c` 按解析命令回放现有 RasterCtx 绘制原语。
+翻译在写像素前整体完成。默认配置下，含文字、未知混合、状态不平衡、超过
+16 层软遮罩或超过 8 层透明组的页面返回不支持，由旧执行器完整处理。支持子集
+为实色路径/描边、裁剪/结束路径、线宽/颜色/alpha、16 种可分离混合、轴向/径向
+渐变资源、Gouraud 网格资源、最多 16 层嵌套软遮罩作用域、最多 8 层嵌套透明组
+作用域（isolated/knockout，组起始时的 alpha/stroke alpha/blend 随命令快照，
+组合成时沿用旧执行器语义）、SAVE/RESTORE 与图像；Graphics
+列表的 SAVE/RESTORE 作用域标记让裁剪状态保持旧语义。
+转换实现位于 `render/src/pdf_render_graphics_adapter.c`，由 Render 在
+`QUIREWISE_PDF_SDK_USE_GRAPHICS=ON` 时编入库并公开为
+`qw_pdf_display_list_to_graphics()`（公开头 `quirewise/pdf_render/pdf_render_graphics.h`，
+另有页级 `qw_pdf_render_page_to_graphics()`）；Raster 路由与桥接测试共用这一
+公开入口。Raster 传借用图像策略（零载荷复制），桥接测试用深拷贝策略验证独立
+所有权。
+
+此路线是生产代码的架构接线，不是性能优化：每个 PDF 图像条目通过
+`qgr_display_list_add_image_borrowed()` 借用原显示列表的载荷/遮罩/媒体类型，
+不额外复制像素缓冲；借用只在临时 Graphics 列表存在期间有效，销毁后原 PDF
+列表才释放。`ops_applied`/`ops_skipped` 保持旧执行器计数语义（软遮罩内部 op
+和 END 不计入外层 applied）。未测整页墙钟/峰值内存，默认 OFF
+构建不编译该路线。私有测试可切换开关并读取接受/回退/命令/图像/借用资源计数；
+`pdf_raster_graphics_test` 对照文字、图像、混合、渐变、网格、图案、嵌套软遮罩与透明组的像素与计数。
+`ocg-pattern.pdf` 已由 Graphics 路径接受并与旧 CPU 逐字节一致；17 层软遮罩、循环软遮罩及 9 层透明组仍须完整回退，输出与旧路径一致。超出图案预检/资源限制的页同样整体回退或明确失败。
+
+同一 Graphics 回放还公开为独立消费者
+`qw_pdf_raster_graphics_display(graphics, target, out_image)`（头
+`quirewise/pdf_raster/pdf_raster_graphics.h`，仅 `QUIREWISE_PDF_SDK_USE_GRAPHICS=ON`
+构建导出）。它不接收 PDF view/document/display list：调用者用
+`QwPdfRasterGraphicsTarget` 给设备宽高、scale、origin_x/origin_y（
+`device_x=(x-origin_x)*scale`, `device_y=(origin_y-y)*scale`）、背景与
+像素预算；支持同一命令子集，返回 top-down 预乘 RGBA8 与 malloc 所有的像素
+（透明背景上 50% 红为约 `128,0,0,128`）。
+未完成列表、无效目标、超预算、未支持命令/状态均先拒绝并把输出清零，
+不返回部分像素；成功输出在源 Graphics 列表/资源销毁后仍归调用者所有。
+该入口不伪装成完整 Layout/字体生产者，也不把 PDF 私有指针带入 Graphics；
+现有 PDF 路由仍走同一回放实现与旧执行器回退。
+`pdf_raster_graphics_png_source_test` 另用 Quirewise::Png 解码真实 24×16 PNG
+页，把 RGB 样本借入同一个 `QgrDisplayList` 类型，再经该公共入口 1:1 渲染；
+384 个 RGBA 像素与解码页完全一致，证明 PDF 之外的第二个真实栅格页面来源
+可复用同一 Graphics→Raster 消费者（不等于 Render 自有调度或性能签出）。
+
+`Quirewise::Render` 现提供格式无关的同一调度入口 `qwrender_graphics`：Render
+负责命令顺序、延迟裁剪、软遮罩递归与作用域预检，Raster 后端只做像素原语。
+Graphics ON 时 Raster 公开 `qw_pdf_raster_graphics_backend()`，调用方先
+`qwrender_backend_register(...)`，再把 PDF 与 PNG 冻结的 `QgrDisplayList`
+交给同一入口；`QwRenderFrame` 记录 `backend=raster`、dispatch id，
+`QwRenderStats` 记录实际后端调用次数。断开后端后该入口返回
+`ERR_BACKEND_UNAVAILABLE` 并清零输出，不返回旧帧。该库位于独立
+`quirewise-render` 包，不链接 PDF/View/Font；Raster 对 Render/Graphics 的边
+是单向的，Direct `qw_pdf_raster_graphics_display` 仅作兼容对照。
+`pdf_raster_graphics_render_dispatch_test` 在 CTest 中复核 PDF 整页/旋转/
+软遮罩/渐变/网格/透明组与真实 PNG 的逐字节差分，并覆盖断开与重连。
+Graphics ON 的 PDF 页产品路由也已把既有 `RasterCtx` 经后端私有
+attach/detach 借给 `qwrender_graphics_existing()`，accepted 页由
+Quirewise::Render 调度。
+
+公开接口 `qw_pdf_render_page_to_graphics()` 可把受支持的版面文字转换为字形运行。
+文字模式 4–7 使用字形内部形成裁剪区域。标有 `QGR_GLYPH_RUN_FLAG_DEFER_CLIP`
+的运行累积覆盖率，直到最后一个裁剪运行绘制结束，再把合并区域与原裁剪区域相交。
+使用方应同步更新 Graphics 和回放后端。产品默认启用通用文字回放，支持的版面
+文字页由 Graphics/Render/Raster 执行；测试仍可用私有开关显式禁用文字回放，
+观察整页回退路径。直接绘制接口 `qw_pdf_raster_graphics_display()` 仍拒绝字形
+命令。`clip-runs.pdf` 与 `ocg-pattern.pdf` 默认均经通用路径 accepted=1、
+fallbacks=0，像素、ops 与旧 CPU 一致。重叠步长等预检拒绝会尝试整页回退；
+旧 CPU 也拒绝时页面返回 `-5` 且不输出像素，非法步长在 PDF 显示列表生成阶段
+即可失败。
+
+## 平铺图案
+
+旧 CPU 执行器支持有色、不重叠的矩形瓦片填充：按设备像素中心反算瓦片坐标，
+保留边界框内空白、外部路径覆盖率与裁剪；图案描边、未着色、嵌套图案与文字
+瓦片超出旧 CPU 范围并明确失败。启用 Graphics 后，产品路由经 PDF 适配器、
+Render 与 Raster 后端处理图案资源：有色不透明矩形填充走与旧 CPU 语义一致的
+点采样快速路径（包含正负步长、相位、矩阵、裁剪与 1.25 倍非整数边界）；其他
+已接纳的瓦片内容在透明层中渲染后按当前路径/裁剪/遮罩合成。当前新增测试覆盖
+未着色填充、有色描边；图案内嵌 TrueType 文字经字形命令回放，
+每个瓦片与旧 CPU 参考页逐像素一致。图案定义可嵌套（深度上限 8，自引用达到
+上限时 RESOURCE_LIMIT 且不返回部分列表）。图案作用域内的 Type3 字体会按当前
+资源域解析 CharProc，并作为瓦片几何直接进入子列表，不依赖文字回放开关；
+测试核对 20×20 页四个瓦片中的蓝色方块像素。
+资源上限和复验命令见[平铺契约](../docs/TILING-PATTERNS.md)。
 
 ## 缩略图
 
@@ -220,7 +312,7 @@ legacy 目的或旧库回退。
   [`../README.md`](../README.md)、[`../docs/ABI-3.md`](../docs/ABI-3.md)。
 
 `qwv` 为 ABI 3（`QWV_ABI_VERSION 3`）；不再保留 ABI 2 兼容符号、旧结构或旧库
-回退。`QUIREWISE_PDF_SDK_VERSION` 为 0.65.0；`native-v*` 发布标签由发布流程打在
+回退。`QUIREWISE_PDF_SDK_VERSION` 为 0.66.0；`native-v*` 发布标签由发布流程打在
 当前候选上。
 
 ## 构建

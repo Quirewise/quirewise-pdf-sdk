@@ -5,6 +5,10 @@
 
 #include "pdf_render_internal.h"
 
+#ifdef QUIREWISE_PDF_USE_COLOR
+#include "quirewise/color/color.h"
+#endif
+
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -214,6 +218,9 @@ static int qw_pdf_ensure_pattern_capacity(QwPdfInterpreter *interpreter) {
 
 void qw_pdf_paint_color_to_rgb(const double *color,
                                       size_t components, double rgb[3]) {
+#ifdef QUIREWISE_PDF_USE_COLOR
+    qwc_paint_to_rgb(color, components, rgb);
+#else
     size_t i;
     if (color == NULL || components == 0u) {
         rgb[0] = 0.0;
@@ -238,35 +245,67 @@ void qw_pdf_paint_color_to_rgb(const double *color,
         if (rgb[i] < 0.0) rgb[i] = 0.0;
         if (rgb[i] > 1.0) rgb[i] = 1.0;
     }
+#endif
 }
 
-void qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
-                                const char *name, const double *color,
-                                size_t color_components) {
+QwStatus qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
+                             const char *name, const double *color,
+                             size_t color_components) {
     QwPdfViewPattern pattern;
     QwPdfRenderPattern *entry;
     QwPdfViewScope *pattern_scope = NULL;
-    int saved_pattern;
+    QwStatus status;
+    size_t i, saved_depth = interpreter->depth;
+    size_t entry_index;
+    double x = interpreter->current_x, y = interpreter->current_y;
+    int path_open = interpreter->path_open;
+    int clip = interpreter->pending_clip, rule = interpreter->pending_clip_rule;
+    int text_active = interpreter->text_active;
+    size_t last_clip = interpreter->last_clip_op;
+    QwPdfRenderMatrix tm = interpreter->tm, tlm = interpreter->tlm;
 
-    if (interpreter->doc == NULL || interpreter->scope_depth == 0u ||
-        interpreter->pattern_depth >= 8u || name == NULL) {
-        return;
+    if (!interpreter->doc || !interpreter->scope_depth || !name)
+        return QW_STATUS_ERR_UNSUPPORTED;
+    if (interpreter->pattern_depth >= QW_PDF_MAX_PATTERN_DEPTH ||
+        interpreter->scope_depth >= 16u || interpreter->layout_scope_depth >= 16u ||
+        interpreter->depth >= QW_PDF_MAX_DEPTH ||
+        interpreter->pattern_count >= QW_PDF_MAX_OPS)
+        return QW_STATUS_ERR_RESOURCE_LIMIT;
+    status = qw_pdf_view_pattern_in_scope(
+        interpreter->doc, interpreter->scopes[interpreter->scope_depth - 1u],
+        name, &pattern);
+    if (status != QW_STATUS_OK) return status;
+    if (pattern.type != 1 || (pattern.paint_type != 1 && pattern.paint_type != 2) ||
+        !pattern.content || !pattern.content_size || !isfinite(pattern.xstep) ||
+        !isfinite(pattern.ystep) || pattern.xstep == 0 || pattern.ystep == 0 ||
+        !(pattern.bbox[2] > pattern.bbox[0]) || !(pattern.bbox[3] > pattern.bbox[1]))
+        return QW_STATUS_ERR_UNSUPPORTED;
+    for (i = 0; i < 4u; ++i)
+        if (!isfinite(pattern.bbox[i])) return QW_STATUS_ERR_UNSUPPORTED;
+    if (pattern.has_matrix &&
+        (!isfinite(pattern.matrix.a) || !isfinite(pattern.matrix.b) ||
+         !isfinite(pattern.matrix.c) || !isfinite(pattern.matrix.d) ||
+         !isfinite(pattern.matrix.e) || !isfinite(pattern.matrix.f)))
+        return QW_STATUS_ERR_UNSUPPORTED;
+    if (!qw_pdf_ensure_pattern_capacity(interpreter))
+        return QW_STATUS_ERR_OUT_OF_MEMORY;
+    status = qw_pdf_view_scope_pattern(
+        interpreter->doc, interpreter->page_index,
+        interpreter->scopes[interpreter->scope_depth - 1u], name, &pattern_scope);
+    if (status != QW_STATUS_OK) return status;
+
+    /* Without a pattern table, v22 producers historically wrote zero.
+     * Once index zero has a meaning, disambiguate earlier solid paints. */
+    if (interpreter->pattern_count == 0u) {
+        for (i = 0; i < interpreter->op_count; ++i) {
+            QwPdfRenderOp *op = &interpreter->ops[i];
+            if (op->kind == QW_PDF_RENDER_OP_FILL ||
+                op->kind == QW_PDF_RENDER_OP_STROKE)
+                op->data.paint.pattern_index = -1;
+        }
     }
-    if (qw_pdf_view_pattern_in_scope(
-            interpreter->doc,
-            interpreter->scopes[interpreter->scope_depth - 1u], name,
-            &pattern) != QW_STATUS_OK) {
-        return;
-    }
-    if (pattern.type != 1 ||
-        (pattern.paint_type != 1 && pattern.paint_type != 2) ||
-        pattern.content == NULL || pattern.content_size == 0u) {
-        return;
-    }
-    if (!qw_pdf_ensure_pattern_capacity(interpreter)) {
-        return;
-    }
-    entry = &interpreter->patterns[interpreter->pattern_count];
+    entry_index = interpreter->pattern_count++;
+    entry = &interpreter->patterns[entry_index];
     memset(entry, 0, sizeof(*entry));
     entry->bbox[0] = pattern.bbox[0];
     entry->bbox[1] = pattern.bbox[1];
@@ -284,50 +323,56 @@ void qw_pdf_emit_pattern(QwPdfInterpreter *interpreter,
     entry->paint_type = pattern.paint_type;
     entry->first_op = (uint32_t)interpreter->op_count;
 
-    if (interpreter->scope_depth < 16u &&
-        qw_pdf_view_scope_pattern(interpreter->doc, interpreter->page_index,
-                                  interpreter->scopes[interpreter->scope_depth -
-                                                      1u],
-                                  name, &pattern_scope) == QW_STATUS_OK) {
-        interpreter->scopes[interpreter->scope_depth++] = pattern_scope;
-    }
-    saved_pattern = interpreter->current_pattern;
-    interpreter->current_pattern = -1;
+    interpreter->scopes[interpreter->scope_depth++] = pattern_scope;
     ++interpreter->pattern_depth;
-    {
-        QwPdfRenderMatrix identity = qw_pdf_identity();
-        if (interpreter->depth < QW_PDF_MAX_DEPTH) {
-            interpreter->stack[interpreter->depth++] = interpreter->state;
-            interpreter->state.ctm = identity;
-            if (pattern.paint_type == 2) {
-                double rgb[3];
-                QwPdfRenderOp *color_op;
-                qw_pdf_paint_color_to_rgb(color, color_components, rgb);
-                interpreter->state.fill[0] = rgb[0];
-                interpreter->state.fill[1] = rgb[1];
-                interpreter->state.fill[2] = rgb[2];
-                color_op = qw_pdf_emit(interpreter,
-                                       QW_PDF_RENDER_OP_SET_FILL_COLOR);
-                if (color_op != NULL) {
-                    color_op->data.color.r = rgb[0];
-                    color_op->data.color.g = rgb[1];
-                    color_op->data.color.b = rgb[2];
-                }
-            }
-            qw_pdf_layout_push_unknown(interpreter);
-            qw_pdf_interpret_stream(interpreter, pattern.content,
-                                    pattern.content_size);
-            qw_pdf_layout_pop_scope(interpreter);
-            interpreter->state = interpreter->stack[--interpreter->depth];
+    interpreter->stack[interpreter->depth++] = interpreter->state;
+    interpreter->state.ctm = qw_pdf_identity();
+    interpreter->state.fill_pattern = -1;
+    interpreter->state.stroke_pattern = -1;
+    interpreter->current_x = interpreter->current_y = 0;
+    interpreter->path_open = interpreter->pending_clip = 0;
+    interpreter->text_active = 0;
+    interpreter->last_clip_op = 0;
+    interpreter->operand_count = 0;
+    interpreter->has_pending_name = 0;
+    if (pattern.paint_type == 2) {
+        double rgb[3];
+        QwPdfRenderOp *color_op;
+        qw_pdf_paint_color_to_rgb(color, color_components, rgb);
+        interpreter->state.fill[0] = rgb[0];
+        interpreter->state.fill[1] = rgb[1];
+        interpreter->state.fill[2] = rgb[2];
+        color_op = qw_pdf_emit(interpreter,
+                               QW_PDF_RENDER_OP_SET_FILL_COLOR);
+        if (color_op != NULL) {
+            color_op->data.color.r = rgb[0];
+            color_op->data.color.g = rgb[1];
+            color_op->data.color.b = rgb[2];
         }
     }
+    qw_pdf_layout_push_unknown(interpreter);
+    qw_pdf_interpret_stream(interpreter, pattern.content,
+                            pattern.content_size);
+    qw_pdf_layout_pop_scope(interpreter);
+    interpreter->state = interpreter->stack[saved_depth];
+    interpreter->depth = saved_depth;
     --interpreter->pattern_depth;
-    interpreter->current_pattern = saved_pattern;
-    if (pattern_scope != NULL) {
-        --interpreter->scope_depth;
-        qw_pdf_view_scope_free(pattern_scope);
-    }
+    --interpreter->scope_depth;
+    qw_pdf_view_scope_free(pattern_scope);
+    interpreter->current_x = x;
+    interpreter->current_y = y;
+    interpreter->path_open = path_open;
+    interpreter->pending_clip = clip;
+    interpreter->pending_clip_rule = rule;
+    interpreter->text_active = text_active;
+    interpreter->last_clip_op = last_clip;
+    interpreter->tm = tm;
+    interpreter->tlm = tlm;
+    if (interpreter->pattern_status != QW_STATUS_OK)
+        return interpreter->pattern_status;
+    if (interpreter->stop) return QW_STATUS_ERR_RESOURCE_LIMIT;
+    if (interpreter->oc_hidden) return QW_STATUS_ERR_UNSUPPORTED;
+    entry = &interpreter->patterns[entry_index];
     entry->op_count = (uint32_t)(interpreter->op_count - entry->first_op);
-    interpreter->current_pattern = (int)interpreter->pattern_count;
-    ++interpreter->pattern_count;
+    return QW_STATUS_OK;
 }
