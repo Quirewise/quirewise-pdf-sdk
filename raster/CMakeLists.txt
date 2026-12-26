@@ -349,6 +349,16 @@ if(QUIREWISE_PDF_RASTER_BUILD_BENCH AND NOT QUIREWISE_PDF_RASTER_BUILD_SHARED)
 endif()
 
 if(BUILD_TESTING)
+    # Prefer the exact sources under test, including standalone SDK builds.
+    foreach(_dep IN ITEMS pdf png jpeg)
+        string(TOUPPER "${_dep}" _upper)
+        set(_fixture_${_dep} "${QUIREWISE_${_upper}_SOURCE_DIR}")
+        if(NOT _fixture_${_dep})
+            set(_fixture_${_dep}
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../../libraries/quirewise-${_dep}")
+        endif()
+    endforeach()
+
     add_executable(quirewise_pdf_raster_pattern_test tests/pdf_raster_pattern_test.c)
     target_compile_features(quirewise_pdf_raster_pattern_test PRIVATE c_std_11)
     target_link_libraries(quirewise_pdf_raster_pattern_test PRIVATE Quirewise::PdfRaster)
@@ -477,7 +487,7 @@ if(BUILD_TESTING)
                 PRIVATE Quirewise::PdfRaster)
             target_compile_definitions(quirewise_pdf_raster_graphics_pattern_test
                 PRIVATE QUIREWISE_PDF_USE_GRAPHICS=1
-                QW_PDF_TEST_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../../libraries/quirewise-pdf/assets/font.ttf")
+                QW_PDF_TEST_FONT_PATH="${_fixture_pdf}/assets/font.ttf")
             if(MSVC)
                 target_compile_options(quirewise_pdf_raster_graphics_pattern_test
                     PRIVATE /W4)
@@ -513,7 +523,7 @@ if(BUILD_TESTING)
         endif()
         target_compile_features(quirewise_pdf_raster_graphics_png_source_test PRIVATE c_std_11)
         target_compile_definitions(quirewise_pdf_raster_graphics_png_source_test PRIVATE
-            QW_PNG_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../../libraries/quirewise-png/tests/data/ci/image/png_interlaced_24x16.png")
+            QW_PNG_FIXTURE="${_fixture_png}/tests/data/ci/image/png_interlaced_24x16.png")
         target_link_libraries(quirewise_pdf_raster_graphics_png_source_test PRIVATE
             Quirewise::PdfRaster Quirewise::Png)
         if(MSVC)
@@ -528,7 +538,7 @@ if(BUILD_TESTING)
             tests/pdf_raster_graphics_render_dispatch_test.c)
         target_compile_features(quirewise_pdf_raster_graphics_render_dispatch_test PRIVATE c_std_11)
         target_compile_definitions(quirewise_pdf_raster_graphics_render_dispatch_test PRIVATE
-            QW_PNG_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../../libraries/quirewise-png/tests/data/ci/image/png_interlaced_24x16.png")
+            QW_PNG_FIXTURE="${_fixture_png}/tests/data/ci/image/png_interlaced_24x16.png")
         target_link_libraries(quirewise_pdf_raster_graphics_render_dispatch_test PRIVATE
             Quirewise::PdfRaster Quirewise::Png)
         if(MSVC)
@@ -545,8 +555,8 @@ if(BUILD_TESTING)
             tests/pdf_raster_graphics_render_lifecycle_test.c)
         target_compile_features(quirewise_pdf_raster_graphics_render_lifecycle_test PRIVATE c_std_11)
         target_compile_definitions(quirewise_pdf_raster_graphics_render_lifecycle_test PRIVATE
-            QW_JPEG_GRAY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../../libraries/quirewise-jpeg/tests/data/jpeg/gray.jpg"
-            QW_JPEG_RED_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../../libraries/quirewise-jpeg/tests/data/jpeg/red.jpg")
+            QW_JPEG_GRAY_FIXTURE="${_fixture_jpeg}/tests/data/jpeg/gray.jpg"
+            QW_JPEG_RED_FIXTURE="${_fixture_jpeg}/tests/data/jpeg/red.jpg")
         target_link_libraries(quirewise_pdf_raster_graphics_render_lifecycle_test PRIVATE
             Quirewise::PdfRaster)
         if(MSVC)
