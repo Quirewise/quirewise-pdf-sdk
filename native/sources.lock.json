@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-26",
+  "updated": "2026-12-27",
   "note": "Pinned Quirewise commits for the native build. CI clones exactly these; never builds floating main.",
   "repos": [
     {
@@ -45,7 +45,7 @@
     },
     {
       "name": "quirewise-pdf",
-      "commit": "f78d367cdd7bfe50323d21bf6c80843d7b2b56cc"
+      "commit": "c73ecd97c186a83ea95753cbce99aa4c7b1ccfd3"
     }
   ]
 }

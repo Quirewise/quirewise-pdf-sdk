@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-26",
+  "updated": "2026-12-27",
   "note": "Additional public sources for opt-in component builds.",
   "repos": [
     {
@@ -17,7 +17,7 @@
     },
     {
       "name": "quirewise-shaping",
-      "commit": "0c51e1cc650d7cde9230def9f518297c1facdcff"
+      "commit": "5639d51be90b4c3a0b7dcd96dec10551a241a8c3"
     },
     {
       "name": "quirewise-font",
@@ -41,7 +41,7 @@
     },
     {
       "name": "quirewise-render",
-      "commit": "f7e20f977dcd7e14018d7b254e9eab86bfce7fd9"
+      "commit": "44373efe716c300105f2cf76320e6b3bc069d358"
     }
   ]
 }
