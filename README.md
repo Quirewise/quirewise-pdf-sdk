@@ -4,10 +4,17 @@ Open a PDF, inspect page geometry, search text and render RGBA pixels from C or 
 The SDK includes View, Render and Raster. It uses the separately versioned
 [PDF library](https://github.com/Quirewise/quirewise-pdf) for parsing.
 
-**Upgrading from 0.64?** Upgrade the Dart package and the shared library together.
-Version 0.66.0 requires **qwv ABI 3**. ABI 2 binaries are rejected before the
-binding reads any structures. See the [Dart migration guide](bindings/dart/MIGRATION-0.65.md)
-and [C migration guide](docs/MIGRATION-ABI-3.md).
+**Upgrading?** Upgrade the Dart package and the shared library together.
+Version 0.67.0 keeps **qwv ABI 3** and the default 86-symbol surface. ABI 2
+binaries are rejected before the binding reads any structures. See the
+[0.67.0 upgrade guide](docs/UPGRADE-0.67.0.md), the
+[Dart migration guide](bindings/dart/MIGRATION-0.65.md) for the 0.64 to 0.65
+ABI 3 change, and the [C migration guide](docs/MIGRATION-ABI-3.md).
+
+Version 0.67.0 adds an optional edit/scan consumer in source builds with
+`QUIREWISE_PDF_SDK_BUILD_EDIT=ON`. The prebuilt native releases keep this
+optional surface disabled; they expose the same ABI 3 library interface as
+0.66.0.
 
 ## Install for Dart
 
@@ -19,11 +26,11 @@ dependencies:
   quirewise_pdf:
     git:
       url: https://github.com/Quirewise/quirewise-pdf-sdk.git
-      ref: v0.66.0
+      ref: v0.67.0
       path: bindings/dart
 ```
 
-Download [the matching native release](https://github.com/Quirewise/quirewise-pdf-sdk/releases/tag/native-v0.2.8).
+Download [the matching native release](https://github.com/Quirewise/quirewise-pdf-sdk/releases/tag/native-v0.2.9).
 Choose `quirewise.dll` for Windows x64 or `libquirewise.so` for Linux x64.
 Download `NOTICES.txt` and `SHA256SUMS` as well. Verify your files against
 the checksums and keep the notices with the library when redistributing it.
@@ -124,4 +131,4 @@ The SDK is licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) and
 for this release use Apache-2.0 and retain earlier MIT notices. The two embedded Noto fonts use the SIL Open
 Font License 1.1. The shared library includes no PDF/A writer color profile.
 
-[Changes in 0.66.0](CHANGELOG.md) · [Additional C build notes in Chinese](README.zh-CN.md)
+[Changes in 0.67.0](CHANGELOG.md) · [Additional C build notes in Chinese](README.zh-CN.md)

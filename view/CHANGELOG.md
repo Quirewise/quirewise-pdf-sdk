@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased - optional edit/scan consumer
+
+- Added opt-in `QUIREWISE_PDF_SDK_BUILD_EDIT=ON` (default OFF) with
+  `include/quirewise/pdf_view/pdf_view_edit.h` and `QwPdfViewEdit`: a C11
+  product consumer over the PDF Edit API.  It opens a PDF buffer, enumerates
+  or finds draws, reads pixels, replaces a draw with opaque RGBA8 or
+  Gray8+optional alpha, rotates a draw instance or page, runs Gray8 scan
+  deskew detect/preview/apply, undoes/redoes and writes the edited PDF back to
+  memory.  Errors use the view `QwError` contract and the handle records its
+  last error.  Enabling the option forces the linked PDF build to
+  `QUIREWISE_PDF_BUILD_EDIT=ON` and `QUIREWISE_PDF_BUILD_SCAN=ON` and requires
+  the ImgProc/Vision packages (L2 scan dependency).  Without the option the
+  existing view ABI, headers and exports are unchanged; with it, shared
+  Windows `.def` / ELF `.map` lists gain the additive
+  `qw_pdf_view_edit_*` symbols.  The new header has ABI version 1.
+
 ## Unreleased - final release observation
 
 - Added `qw_pdf_view_watch_release` and `qw_pdf_view_unwatch_release` for weak

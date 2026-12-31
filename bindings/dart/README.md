@@ -5,7 +5,7 @@ English · [简体中文](README.zh-CN.md)
 Open PDF documents, inspect page geometry and metadata, read text with reading
 order, search, select, copy, map coordinates and render RGBA pages through the
 Quirewise shared library. The package targets **shared-library ABI 3** and the
-**0.66.0** SDK; Flutter is optional.
+**0.67.0** SDK; Flutter is optional.
 
 The native library is `quirewise.dll` (Windows x64) or `libquirewise.so` (Linux
 x64) from the matching native release. Pin the Dart package and the native
@@ -17,12 +17,14 @@ dependencies:
   quirewise_pdf:
     git:
       url: https://github.com/Quirewise/quirewise-pdf-sdk.git
-      ref: v0.66.0
+      ref: v0.67.0
       path: bindings/dart
 ```
 
-Upgrading from 0.64.0? Read [MIGRATION-0.65.md](MIGRATION-0.65.md): 0.65.0 is a
-breaking release with a new FFI layer, a value-based reader API, a unified text
+Upgrading from 0.66.0? Version 0.67.0 keeps ABI 3 and the existing value API;
+see the [0.67.0 upgrade guide](../../docs/UPGRADE-0.67.0.md). Upgrading from
+0.64.0? Read [MIGRATION-0.65.md](MIGRATION-0.65.md): 0.65.0 is a breaking
+release with a new FFI layer, a value-based reader API, a unified text
 snapshot model and no legacy-library routes. For the C contract see
 [`docs/ABI-3.md`](../../docs/ABI-3.md) and
 [`docs/MIGRATION-ABI-3.md`](../../docs/MIGRATION-ABI-3.md).
@@ -344,14 +346,16 @@ is informational and may name a host font that was read.
 - `../../examples/dart_reader/` – standalone reader example and acceptance
   suite (no LumaLeaf dependency).
 
-The tests require real artefacts and fail rather than skip when configuration is
-missing:
+The ABI 3 tests require real artefacts and fail rather than skip when configuration is
+missing; the optional view edit suite skips explicitly only when its own variable is
+unset (see below):
 
 | Variable | Purpose |
 |---|---|
 | `QUIREWISE_DLL` | ABI 3 `quirewise.dll` or `libquirewise.so` under test |
 | `QUIREWISE_ABI2_LIBRARY` | A real ABI 2 binary used only by the rejection tests |
 | `QUIREWISE_TEST_FONT_DIR` | Directory holding a font file for user-directory policy tests |
+| `QUIREWISE_PDF_VIEW_DLL` | Optional shared `Quirewise::PdfView` built with `QUIREWISE_PDF_SDK_BUILD_EDIT=ON`; enables the view edit/scan Dart suite |
 | `QUIREWISE_EXPECT_SHA256` | Optional expected library SHA-256 |
 
 ```sh
@@ -403,3 +407,44 @@ asserting the loader's explicit rejection.
 - The example reader derives its default query from the first token of the
   normalized text and requires a page with at least two clusters; pass `--query`
   for a specific search or use it as a starting point for a real viewer.
+
+
+## Optional view edit/scan Dart consumer
+
+The additive `ViewEditDocument` / `ViewEditNative` classes in
+`lib/src/view_edit.dart` are exported from `package:quirewise_pdf` and wrap a
+shared `Quirewise::PdfView` built with `QUIREWISE_PDF_SDK_BUILD_EDIT=ON`
+(which requires the PDF library built with EDIT+SCAN and the ImgProc/Vision
+packages).  They are a direct FFI consumer of the C11 `qw_pdf_view_edit_*`
+API: open memory, enumerate/find draws, read pixels, replace a draw with
+opaque RGBA8 or Gray8+alpha, rotate a draw instance/page, run Gray8 scan
+deskew detect/preview/apply, run the expanded-canvas scan variants
+(`scanPreviewExpanded`/`scanApplyExpanded`), expand the page boxes to the
+placed scan canvas (`scanReframeExpanded`, `ViewEditScanReframeInfo`), replace
+a draw through the image8 API (`replaceDrawImage8`: lossless unfiltered or
+explicitly lossy JPEG with `allowLossy`), undo/redo and serialize the edited
+PDF.
+
+Capture correction (requires a shared view linked against PDF `9bafc99` or
+newer) is exposed through the `ViewEditGeometry` extension on
+`ViewEditDocument`: `scanDetectQuad` returns `ViewEditScanQuadInfo`
+(eligibility, Vision state, corners, homography, confidence, rectified
+dimensions); `scanPreviewPerspective`/`scanApplyPerspective`,
+`scanPreviewDewarp`/`scanApplyDewarp` and
+`scanPreviewCrop(page, x, y, width, height)`/`scanApplyCrop(...)` return the
+existing `ViewEditScanPreview`/`ViewEditScanApplyInfo` values (preview pixels
+are tight Gray8 or RGB24 and `pixels.length` reflects the components).
+Perspective and dewarp apply only on Vision FOUND (`pdf/scan_quad_low_confidence`,
+`pdf/scan_quad_not_detected`, `pdf/scan_dewarp_low_confidence` and
+`pdf/scan_dewarp_not_detected` are surfaced as `ViewEditStatusException`
+status -5); an out-of-range crop is `pdf/scan_crop_out_of_range`; pages with
+multiple draws, vector text or annotations remain `pdf/scan_not_eligible`
+without mutation.
+
+Set `QUIREWISE_PDF_VIEW_DLL` to that shared library to run
+`test/view_edit_test.dart` with real native calls.  When the variable is
+absent the optional group is reported as skipped; the existing ABI 3 suite
+still fails on missing `QUIREWISE_DLL`.  The view edit ABI is separate from
+the ABI 3 `quirewise.dll` target and never falls back to it.  The Dart binding
+does not expose the PDF Edit project journal; event 11/12/13 replay remains
+covered by the PDF/C11 evidence.

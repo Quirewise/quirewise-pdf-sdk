@@ -3,7 +3,7 @@
 [English](README.md) · 简体中文
 
 通过 Quirewise 共享库打开 PDF、读取页面几何与元数据、按阅读顺序读取文本、搜索、
-选择、复制、映射坐标并渲染 RGBA 页面。本包面向**共享库 ABI 3** 与 **0.66.0**
+选择、复制、映射坐标并渲染 RGBA 页面。本包面向**共享库 ABI 3** 与 **0.67.0**
 SDK；Flutter 可选。
 
 动态库为 Windows x64 的 `quirewise.dll` 或 Linux x64 的 `libquirewise.so`，须与
@@ -15,7 +15,7 @@ dependencies:
   quirewise_pdf:
     git:
       url: https://github.com/Quirewise/quirewise-pdf-sdk.git
-      ref: v0.66.0
+      ref: v0.67.0
       path: bindings/dart
 ```
 
@@ -306,13 +306,14 @@ for (final diagnostic in document.fontDiagnostics(0)) {
 - `tool/load_probe.dart`：带稳定退出码的加载探针。
 - `../../examples/dart_reader/`：独立阅读器示例与验收套件（不依赖 LumaLeaf）。
 
-测试只使用真实动态库与真实夹具；缺少配置时直接失败而不是跳过：
+测试只使用真实动态库与真实夹具；既有 ABI 3 套件缺少配置时直接失败而不是跳过；可选的视图编辑/扫描套件仅在未设置 `QUIREWISE_PDF_VIEW_DLL` 时明确跳过（见下文）：
 
 | 环境变量 | 用途 |
 |---|---|
 | `QUIREWISE_DLL` | 被测 ABI 3 `quirewise.dll` 或 `libquirewise.so` |
 | `QUIREWISE_ABI2_LIBRARY` | 真实 ABI 2 旧库，仅用于错库拒绝测试 |
 | `QUIREWISE_TEST_FONT_DIR` | 含字体文件的目录，用于用户目录字体策略测试 |
+| `QUIREWISE_PDF_VIEW_DLL` | 可选：以 `QUIREWISE_PDF_SDK_BUILD_EDIT=ON` 构建的共享 `Quirewise::PdfView`；启用视图编辑/扫描 Dart 真库测试 |
 | `QUIREWISE_EXPECT_SHA256` | 可选：期望的库 SHA-256 |
 
 ```sh
@@ -351,3 +352,20 @@ dart run bin/quirewise_reader.dart \
   到嵌入程序与内置资产。
 - 示例阅读器默认取规范化文本首个词作为查询，并要求页面至少有 2 个簇；可用
   `--query` 指定搜索词，或把它作为真实查看器的起点。
+
+
+## 可选视图编辑/扫描 Dart 消费者
+
+`lib/src/view_edit.dart` 中新增的 `ViewEditDocument` / `ViewEditNative` 由
+`package:quirewise_pdf` 导出，通过 FFI 调用以
+`QUIREWISE_PDF_SDK_BUILD_EDIT=ON` 构建的共享 `Quirewise::PdfView`（要求 PDF
+库以 EDIT+SCAN 构建并具备 ImgProc/Vision 包）。它直接消费 C11
+`qw_pdf_view_edit_*` API：内存打开、枚举/查找绘制、读像素、RGBA8 或
+Gray8+alpha 替换、绘制实例/页面旋转、Gray8 扫描纠偏 detect/preview/apply、
+撤销/重做和编辑后 PDF 序列化。
+
+设置环境变量 `QUIREWISE_PDF_VIEW_DLL` 指向该共享库即可用真实原生调用运行
+`test/view_edit_test.dart`；未设置时该可选测试组明确显示为跳过（既有 ABI 3
+测试仍要求 `QUIREWISE_DLL`）。视图编辑 ABI 与 ABI 3 `quirewise.dll` 分离，
+绝不回退加载它。Dart 绑定不暴露 PDF Edit project journal；event 11 重放由
+PDF/C11 证据覆盖。

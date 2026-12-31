@@ -24,6 +24,17 @@ option(QUIREWISE_PDF_SDK_USE_UNICODE
        "Use Quirewise::Unicode NFKC case folding for search normalization" OFF)
 set(QUIREWISE_UNICODE_SOURCE_DIR "" CACHE PATH
     "quirewise-unicode source tree used when QUIREWISE_PDF_SDK_USE_UNICODE is ON")
+option(QUIREWISE_PDF_SDK_BUILD_EDIT
+       "Build optional PDF SDK edit/scan API (requires PDF EDIT+SCAN, ImgProc and Vision)" OFF)
+if(QUIREWISE_PDF_SDK_BUILD_EDIT)
+    # The public edit/scan consumer calls qw_pdf_edit_* and the optional scan
+    # API; force the linked PDF build to provide both.  Existing default SDK
+    # builds keep EDIT/SCAN off and the view ABI unchanged.
+    set(QUIREWISE_PDF_BUILD_EDIT ON CACHE BOOL
+        "PDF edit model required by the SDK edit API" FORCE)
+    set(QUIREWISE_PDF_BUILD_SCAN ON CACHE BOOL
+        "PDF Gray8 scan deskew required by the SDK edit API" FORCE)
+endif()
 
 if(QUIREWISE_PDF_VIEW_BUILD_SHARED)
     set(QW_LIBRARY_TYPE SHARED)
@@ -98,6 +109,9 @@ add_library(quirewise_pdf_view ${QW_LIBRARY_TYPE}
     src/pdf_view_text_map.c
     src/pdf_view_layout.c
     src/pdf_view_analysis.c)
+if(QUIREWISE_PDF_SDK_BUILD_EDIT)
+    target_sources(quirewise_pdf_view PRIVATE src/pdf_view_edit.c)
+endif()
 add_library(Quirewise::PdfView ALIAS quirewise_pdf_view)
 set_target_properties(quirewise_pdf_view PROPERTIES
     EXPORT_NAME PdfView
@@ -116,6 +130,17 @@ if(WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "GNU" AND QUIREWISE_PDF_VIEW_BUILD_SHA
 endif()
 target_link_libraries(quirewise_pdf_view
     PUBLIC Quirewise::Types Quirewise::Core Quirewise::Pdf)
+if(QUIREWISE_PDF_SDK_BUILD_EDIT)
+    if(NOT TARGET Quirewise::PdfEdit)
+        message(FATAL_ERROR
+            "QUIREWISE_PDF_SDK_BUILD_EDIT=ON requires a Quirewise::PdfEdit target "
+            "(build quirewise-pdf with QUIREWISE_PDF_BUILD_EDIT=ON and "
+            "QUIREWISE_PDF_BUILD_SCAN=ON, or use a matching installed package)")
+    endif()
+    target_link_libraries(quirewise_pdf_view PRIVATE Quirewise::PdfEdit)
+    target_compile_definitions(quirewise_pdf_view PRIVATE
+        QUIREWISE_PDF_VIEW_EDIT=1)
+endif()
 if(QUIREWISE_PDF_SDK_USE_COLOR)
     target_link_libraries(quirewise_pdf_view PRIVATE Quirewise::Color)
     target_compile_definitions(quirewise_pdf_view PRIVATE
@@ -150,6 +175,46 @@ if(QUIREWISE_PDF_VIEW_BUILD_SHARED)
     if(WIN32)
         set(_qw_view_exports
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_view.def")
+        if(QUIREWISE_PDF_SDK_BUILD_EDIT)
+            file(READ "${_qw_view_exports}" _qw_view_exports_text)
+            string(APPEND _qw_view_exports_text
+                "\n    qw_pdf_view_edit_can_redo\n"
+                "    qw_pdf_view_edit_can_undo\n"
+                "    qw_pdf_view_edit_close\n"
+                "    qw_pdf_view_edit_draw_at\n"
+                "    qw_pdf_view_edit_draw_count\n"
+                "    qw_pdf_view_edit_find_draw\n"
+                "    qw_pdf_view_edit_free\n"
+                "    qw_pdf_view_edit_last_error\n"
+                "    qw_pdf_view_edit_open_memory\n"
+                "    qw_pdf_view_edit_page_count\n"
+                "    qw_pdf_view_edit_page_rotate\n"
+                "    qw_pdf_view_edit_read_pixels\n"
+                "    qw_pdf_view_edit_redo\n"
+                "    qw_pdf_view_edit_replace_draw_gray8_alpha\n"
+                "    qw_pdf_view_edit_replace_draw_image8\n"
+                "    qw_pdf_view_edit_replace_draw_rgba8\n"
+                "    qw_pdf_view_edit_rotate_draw\n"
+                "    qw_pdf_view_edit_scan_apply\n"
+                "    qw_pdf_view_edit_scan_apply_crop\n"
+                "    qw_pdf_view_edit_scan_apply_dewarp\n"
+                "    qw_pdf_view_edit_scan_apply_expanded\n"
+                "    qw_pdf_view_edit_scan_apply_perspective\n"
+                "    qw_pdf_view_edit_scan_detect\n"
+                "    qw_pdf_view_edit_scan_detect_quad\n"
+                "    qw_pdf_view_edit_scan_preview\n"
+                "    qw_pdf_view_edit_scan_preview_crop\n"
+                "    qw_pdf_view_edit_scan_preview_dewarp\n"
+                "    qw_pdf_view_edit_scan_preview_destroy\n"
+                "    qw_pdf_view_edit_scan_preview_expanded\n"
+                "    qw_pdf_view_edit_scan_preview_perspective\n"
+                "    qw_pdf_view_edit_scan_reframe_expanded\n"
+                "    qw_pdf_view_edit_undo\n"
+                "    qw_pdf_view_edit_write_memory\n")
+            set(_qw_view_exports
+                "${CMAKE_CURRENT_BINARY_DIR}/quirewise_pdf_view_edit.def")
+            file(WRITE "${_qw_view_exports}" "${_qw_view_exports_text}")
+        endif()
         if(MSVC)
             target_link_options(quirewise_pdf_view PRIVATE
                 "/DEF:${_qw_view_exports}")
@@ -159,6 +224,46 @@ if(QUIREWISE_PDF_VIEW_BUILD_SHARED)
     else()
         set(_qw_view_exports
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/quirewise_pdf_view.map")
+        if(QUIREWISE_PDF_SDK_BUILD_EDIT)
+            file(READ "${_qw_view_exports}" _qw_view_exports_text)
+            string(APPEND _qw_view_exports_text
+                "\n    qw_pdf_view_edit_can_redo;\n"
+                "    qw_pdf_view_edit_can_undo;\n"
+                "    qw_pdf_view_edit_close;\n"
+                "    qw_pdf_view_edit_draw_at;\n"
+                "    qw_pdf_view_edit_draw_count;\n"
+                "    qw_pdf_view_edit_find_draw;\n"
+                "    qw_pdf_view_edit_free;\n"
+                "    qw_pdf_view_edit_last_error;\n"
+                "    qw_pdf_view_edit_open_memory;\n"
+                "    qw_pdf_view_edit_page_count;\n"
+                "    qw_pdf_view_edit_page_rotate;\n"
+                "    qw_pdf_view_edit_read_pixels;\n"
+                "    qw_pdf_view_edit_redo;\n"
+                "    qw_pdf_view_edit_replace_draw_gray8_alpha;\n"
+                "    qw_pdf_view_edit_replace_draw_image8;\n"
+                "    qw_pdf_view_edit_replace_draw_rgba8;\n"
+                "    qw_pdf_view_edit_rotate_draw;\n"
+                "    qw_pdf_view_edit_scan_apply;\n"
+                "    qw_pdf_view_edit_scan_apply_crop;\n"
+                "    qw_pdf_view_edit_scan_apply_dewarp;\n"
+                "    qw_pdf_view_edit_scan_apply_expanded;\n"
+                "    qw_pdf_view_edit_scan_apply_perspective;\n"
+                "    qw_pdf_view_edit_scan_detect;\n"
+                "    qw_pdf_view_edit_scan_detect_quad;\n"
+                "    qw_pdf_view_edit_scan_preview;\n"
+                "    qw_pdf_view_edit_scan_preview_crop;\n"
+                "    qw_pdf_view_edit_scan_preview_dewarp;\n"
+                "    qw_pdf_view_edit_scan_preview_destroy;\n"
+                "    qw_pdf_view_edit_scan_preview_expanded;\n"
+                "    qw_pdf_view_edit_scan_preview_perspective;\n"
+                "    qw_pdf_view_edit_scan_reframe_expanded;\n"
+                "    qw_pdf_view_edit_undo;\n"
+                "    qw_pdf_view_edit_write_memory;\n")
+            set(_qw_view_exports
+                "${CMAKE_CURRENT_BINARY_DIR}/quirewise_pdf_view_edit.map")
+            file(WRITE "${_qw_view_exports}" "${_qw_view_exports_text}")
+        endif()
         target_link_options(quirewise_pdf_view PRIVATE
             "-Wl,--version-script=${_qw_view_exports}")
     endif()
@@ -170,7 +275,12 @@ install(TARGETS quirewise_pdf_view EXPORT QuirewisePdfViewTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    PATTERN "pdf_view_edit.h" EXCLUDE)
+if(QUIREWISE_PDF_SDK_BUILD_EDIT)
+    install(FILES include/quirewise/pdf_view/pdf_view_edit.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/quirewise/pdf_view)
+endif()
 install(EXPORT QuirewisePdfViewTargets
     NAMESPACE Quirewise::
     FILE QuirewisePdfViewTargets.cmake
@@ -471,5 +581,29 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME quirewise_pdf_view_text_norm_unicode_test
             COMMAND quirewise_pdf_view_text_norm_unicode_test)
+    endif()
+
+    if(QUIREWISE_PDF_SDK_BUILD_EDIT)
+        add_executable(quirewise_pdf_view_edit_test tests/pdf_view_edit_test.c)
+        target_compile_features(quirewise_pdf_view_edit_test PRIVATE c_std_11)
+        target_link_libraries(quirewise_pdf_view_edit_test
+            PRIVATE Quirewise::PdfView)
+        target_compile_definitions(quirewise_pdf_view_edit_test PRIVATE
+            QW_PDF_VIEW_EDIT_SCAN_SKEW="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/edit/scan-skew-gray.pdf"
+            QW_PDF_VIEW_EDIT_SCAN_BLANK="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/edit/scan-blank-gray.pdf"
+            QW_PDF_VIEW_EDIT_SCAN_RGB="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/edit/scan-rgb.pdf"
+            QW_PDF_VIEW_EDIT_SCAN_QUAD_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/edit/scan-quad-gray.pdf"
+            QW_PDF_VIEW_EDIT_SCAN_QUAD_RGB="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/edit/scan-quad-rgb.pdf"
+            QW_PDF_VIEW_EDIT_SCAN_DEWARP_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/edit/scan-dewarp-gray.pdf"
+            QW_PDF_VIEW_EDIT_RGB_GRAY="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/edit/rgb-and-gray.pdf")
+        if(MSVC)
+            target_compile_options(quirewise_pdf_view_edit_test PRIVATE /W4)
+        else()
+            target_compile_options(quirewise_pdf_view_edit_test PRIVATE
+                -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes
+                -Wmissing-prototypes)
+        endif()
+        add_test(NAME quirewise_pdf_view_edit_test
+            COMMAND quirewise_pdf_view_edit_test)
     endif()
 endif()
