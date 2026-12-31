@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.67.0 - optional edit/scan consumer (C11 and Dart)
+
+This release keeps `qwv` ABI 3, the default 86 exported `qwv_*` symbols and
+the existing Dart reader/render APIs. Pair the `v0.67.0` source and Dart
+package with the `native-v0.2.9` native release. The prebuilt native libraries
+keep the optional edit/scan surface disabled; the additions below are
+available in source builds with `QUIREWISE_PDF_SDK_BUILD_EDIT=ON` and the
+matching PDF/ImgProc/Vision dependencies.
+
+See the [0.67.0 upgrade guide](docs/UPGRADE-0.67.0.md).
+
+- `QUIREWISE_PDF_SDK_BUILD_EDIT=ON` (default OFF) exposes the optional
+  `Quirewise::PdfView` edit/scan C11 API in
+  `pdf_view_edit.h` (ABI 1): `QwPdfViewEdit` opens a PDF buffer,
+  reads/replaces draw pixels (opaque RGBA8 or Gray8+alpha), rotates draw
+  instances/pages, runs Gray8 scan deskew detect/preview/apply, undoes/redoes
+  and serializes the edited PDF.  Enabling it requires the linked PDF library
+  built with EDIT+SCAN and the ImgProc/Vision packages.  Shared view exports
+  gain 22 additive `qw_pdf_view_edit_*` symbols only when enabled; default
+  headers, ABI 34 and exports are unchanged.  The Dart package adds the
+  corresponding `ViewEditDocument`/`ViewEditNative` FFI consumer and an
+  opt-in real-library test (`QUIREWISE_PDF_VIEW_DLL`).
+- Additive consumers for the expanded-canvas scan and page-box reframe:
+  `qw_pdf_view_edit_scan_preview_expanded()`,
+  `qw_pdf_view_edit_scan_apply_expanded()` and
+  `qw_pdf_view_edit_scan_reframe_expanded()` (with
+  `QwPdfViewEditScanReframeInfo`) mirror the PDF Edit expanded/reframe APIs;
+  `qw_pdf_view_edit_replace_draw_image8()` adds the image8 lossless/JPEG
+  rewrite (explicit `allow_lossy`, `pdf/edit_lossy_not_allowed` on refusal);
+  the Dart binding adds `scanPreviewExpanded`, `scanApplyExpanded`,
+  `scanReframeExpanded`, `replaceDrawImage8` and the matching native struct
+  layout (`ViewEditScanReframeInfoNative`, size 248).  The shared view with
+  `QUIREWISE_PDF_SDK_BUILD_EDIT=ON` now exports 26 `qw_pdf_view_edit_*`
+  symbols.  Default-off headers, ABI 34 and exports are unchanged.
+
+- Additive capture-correction consumers for the PDF Edit scan geometry API
+  (requires linked PDF `9bafc99` or newer):
+  `qw_pdf_view_edit_scan_detect_quad()` (with
+  `QwPdfViewEditScanQuadInfo`), `..._scan_preview_perspective()`,
+  `..._scan_apply_perspective()`, `..._scan_preview_dewarp()`,
+  `..._scan_apply_dewarp()`, `..._scan_preview_crop()` and
+  `..._scan_apply_crop()`.  Perspective/dewarp apply only on Vision FOUND
+  (`pdf/scan_quad_low_confidence`/`pdf/scan_quad_not_detected`/
+  `pdf/scan_dewarp_low_confidence`/`pdf/scan_dewarp_not_detected` otherwise),
+  crop enforces in-range rectangles (`pdf/scan_crop_out_of_range`), and
+  ineligible multi-draw/vector/annotation pages keep `pdf/scan_not_eligible`
+  with no mutation.  The Dart binding adds
+  `scanDetectQuad`, `scanPreviewPerspective`, `scanApplyPerspective`,
+  `scanPreviewDewarp`, `scanApplyDewarp`, `scanPreviewCrop`, `scanApplyCrop`
+  (extension `ViewEditGeometry`), `ViewEditScanQuadInfo` and the
+  `ViewEditScanQuadInfoNative` layout (size 272).  The shared view with
+  `QUIREWISE_PDF_SDK_BUILD_EDIT=ON` now exports 33 `qw_pdf_view_edit_*`
+  symbols.  Default-off headers, ABI 34 and exports are unchanged.
+
+- Scan consumers accept 8-bit DeviceRGB scan pages (PDF d2cb14a): scanDetect reports the RGB
+  draw, scanPreview/scanPreviewExpanded return interleaved RGB pixels of
+  length width*height*3 and scanApply/scanApplyExpanded commit lossless
+  image8 RGB replacements; unsupported-colour draws still fail with the PDF
+  error codes.
+
 ## 0.66.0
 
 - The optional Graphics path replays supported text and tiling patterns.

@@ -21,7 +21,7 @@ ABI 3 makes the version check independent of every structure:
    back to an older call path.
 3. `qwv_abi_check(QWV_ABI_VERSION)` is an additional scalar-only check. It must
    not be called against an ABI 2 library; step 1 comes first.
-4. `qwv_version_string()` returns the library version (`0.66.0` for this
+4. `qwv_version_string()` returns the library version (`0.67.0` for this
    release). `qwv_status_name()` maps a status code to a stable lower-case
    token.
 

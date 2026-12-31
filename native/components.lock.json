@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-27",
+  "updated": "2026-12-31",
   "note": "Additional public sources for opt-in component builds.",
   "repos": [
     {
@@ -29,7 +29,7 @@
     },
     {
       "name": "quirewise-color",
-      "commit": "f1f24cce76658289c9a77dd2c9bce00b6497a838"
+      "commit": "e8277acf920c2d9338c2bcaac8fbfaa813d040fe"
     },
     {
       "name": "quirewise-raster",

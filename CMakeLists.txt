@@ -29,6 +29,8 @@ set(QUIREWISE_RENDER_SOURCE_DIR "" CACHE PATH
     "quirewise-render source tree used when QUIREWISE_PDF_SDK_USE_GRAPHICS is ON")
 option(QUIREWISE_PDF_SDK_USE_UNICODE
        "Use Quirewise::Unicode NFKC case folding for view search normalization" OFF)
+option(QUIREWISE_PDF_SDK_BUILD_EDIT
+       "Build the optional PDF SDK edit/scan consumer (requires PDF EDIT+SCAN, ImgProc and Vision)" OFF)
 set(QUIREWISE_UNICODE_SOURCE_DIR "" CACHE PATH
     "quirewise-unicode source tree used when QUIREWISE_PDF_SDK_USE_UNICODE is ON")
 

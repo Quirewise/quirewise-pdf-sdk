@@ -69,7 +69,7 @@ find_package(QuirewisePdfRaster CONFIG REQUIRED)
 
 ## 共享库 ABI 3（`qwv`）
 
-SDK 0.66.0 的共享库是 **ABI 3**：Windows 产物 `quirewise.dll`，Linux 产物
+SDK 0.67.0 的共享库是 **ABI 3**：Windows 产物 `quirewise.dll`，Linux 产物
 `libquirewise.so`。调用方必须先用 `qwv_abi_version()` 确认返回 3；返回 2 的
 旧库必须明确拒绝，不探测旧符号、不自动降级。结构在读取或写入前校验
 `struct_size`、`abi_version` 与 `reserved`，ABI 2 结构分别以
@@ -181,7 +181,7 @@ cmake -S consumer -B consumer\build -G Ninja -DCMAKE_PREFIX_PATH=<prefix>
 
 - `VERSION` / `version.cmake` 是唯一版本源；三个组件的 `project(... VERSION ...)`
   都取自它，不再各自 bump。
-- 源码与 Dart 绑定使用 v0.66.0，配套原生库使用 [native-v0.2.8](https://github.com/Quirewise/quirewise-pdf-sdk/releases/tag/native-v0.2.8)。请核对 SHA256SUMS，分发时保留 NOTICES.txt。
+- 源码与 Dart 绑定使用 v0.67.0，配套原生库使用 [native-v0.2.9](https://github.com/Quirewise/quirewise-pdf-sdk/releases/tag/native-v0.2.9)。请核对 SHA256SUMS，分发时保留 NOTICES.txt。
 - 历史：本仓库由 `quirewise-pdf-view`、`quirewise-pdf-render`、`quirewise-pdf-raster`
   三个仓库合并而成，三条历史都保留在 git 图里（`import ... under ...` 提交）。
 

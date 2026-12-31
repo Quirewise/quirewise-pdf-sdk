@@ -1,6 +1,6 @@
 name: quirewise_reader
 description: Minimal standalone PDF reader built on the Quirewise Dart bindings (ABI 3).
-version: 0.66.0
+version: 0.67.0
 publish_to: none
 environment:
   sdk: ^3.11.0

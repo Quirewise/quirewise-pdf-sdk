@@ -36,3 +36,16 @@ export 'src/text.dart'
         TextSearchResult,
         TextSelection,
         TextSnapshot;
+export 'src/view_edit.dart'
+    show
+        ViewEditDocument,
+        ViewEditDrawInfo,
+        ViewEditGeometry,
+        ViewEditLibraryException,
+        ViewEditNative,
+        ViewEditScanApplyInfo,
+        ViewEditScanDetection,
+        ViewEditScanPreview,
+        ViewEditScanQuadInfo,
+        ViewEditStatusException,
+        ViewEditSymbolMissingException;

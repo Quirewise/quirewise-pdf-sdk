@@ -312,7 +312,7 @@ legacy 目的或旧库回退。
   [`../README.md`](../README.md)、[`../docs/ABI-3.md`](../docs/ABI-3.md)。
 
 `qwv` 为 ABI 3（`QWV_ABI_VERSION 3`）；不再保留 ABI 2 兼容符号、旧结构或旧库
-回退。`QUIREWISE_PDF_SDK_VERSION` 为 0.66.0；`native-v*` 发布标签由发布流程打在
+回退。`QUIREWISE_PDF_SDK_VERSION` 为 0.67.0；`native-v*` 发布标签由发布流程打在
 当前候选上。
 
 ## 构建

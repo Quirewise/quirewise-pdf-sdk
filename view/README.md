@@ -178,3 +178,67 @@ Form 与注释外观作用域内的图像。
 （`qw_pdf_view_security_info().print_permission`）相互独立，不得互相推导。
 锁定句柄调用页码或偏好查询返回 `QW_STATUS_ERR_SECURITY`；缺失
 `/ViewerPreferences` 或键时返回已知默认值（false/0）。
+
+
+## Optional edit/scan consumer (`pdf_view_edit.h`)
+
+With `QUIREWISE_PDF_SDK_BUILD_EDIT=ON` (default OFF) the view component also
+builds `src/pdf_view_edit.c` and installs
+`include/quirewise/pdf_view/pdf_view_edit.h` (ABI version 1).  The option forces
+the linked PDF build to `QUIREWISE_PDF_BUILD_EDIT=ON` and
+`QUIREWISE_PDF_BUILD_SCAN=ON`, and therefore requires the optional ImgProc and
+Vision packages used by the PDF Gray8 scan implementation.
+
+`QwPdfViewEdit` is the application-facing C11 consumer of the PDF Edit API:
+open memory, page/draw counts and draw lookup, borrowed pixel reads, opaque
+RGBA8 or Gray8+alpha draw replacement, draw-instance/page rotation, Gray8 scan
+deskew detect/preview/apply (8-bit DeviceGray and DeviceRGB scan targets; RGB previews/applies use the image8 lossless path), undo/redo, `QwError` reporting and memory
+serialization (`qw_pdf_view_edit_write_memory`, freed with
+`qw_pdf_view_edit_free`).  Scan previews are malloc-owned and released with
+`qw_pdf_view_edit_scan_preview_destroy`; preview never mutates the PDF and
+`apply` commits one undoable Gray replacement.  Editing requires an
+unencrypted PDF.  Without the option the existing view headers, ABI 34 and
+exports are unchanged; enabling it only adds `qw_pdf_view_edit_*` exports.
+
+The expanded-canvas scan variants and the page-box reframe are also exposed:
+`qw_pdf_view_edit_scan_preview_expanded()` returns the complete rotated
+Gray8 canvas (`width`/`height` = rotated dimensions, `crop_x`/`crop_y` = 0,
+reason `scan.preview_expanded_ready`), `qw_pdf_view_edit_scan_apply_expanded()`
+commits it through the R2 resized Gray replacement, and
+`qw_pdf_view_edit_scan_reframe_expanded()` fills
+`QwPdfViewEditScanReframeInfo` and expands the effective page MediaBox (and an
+explicit/inherited CropBox) to the placed rectangle of the single
+scan-eligible draw (one undoable revision, journal event 12; a no-op when the
+rectangle already fits).  With the option on, the shared view exports gain
+33 additive `qw_pdf_view_edit_*` symbols (22 from the original surface plus
+the three expanded/reframe consumers, the image8 rewrite and the seven
+capture-correction consumers below).
+
+The capture-correction consumers mirror the PDF Edit scan geometry API
+(linked PDF `9bafc99` or newer): `qw_pdf_view_edit_scan_detect_quad()` fills
+`QwPdfViewEditScanQuadInfo` (eligibility, Vision state, corners, homography,
+confidence and rectified dimensions) and never mutates; only
+`detection_state == 2` (FOUND) is applicable.
+`qw_pdf_view_edit_scan_preview_perspective()`/`_apply_perspective()`,
+`..._scan_preview_dewarp()`/`_apply_dewarp()` and
+`..._scan_preview_crop(x, y, width, height)`/`_apply_crop(...)` operate on the
+single editable 8-bit DeviceGray/DeviceRGB draw of an eligible IMAGE_ONLY
+page.  Perspective and dewarp apply only on Vision FOUND and otherwise return
+status -5 with `pdf/scan_quad_low_confidence`, `pdf/scan_quad_not_detected`,
+`pdf/scan_dewarp_low_confidence` or `pdf/scan_dewarp_not_detected` and zero
+the output; an out-of-range crop returns `pdf/scan_crop_out_of_range`.
+Previews return malloc-owned tight Gray8 or RGB24 samples in the existing
+`QwPdfViewEditScanPreview` (`pixels_size` reflects the components) and never
+mutate.  Apply commits one lossless replacement (Gray event 11, RGB image8
+event 13) with the R2 wrapper when dimensions change; undo/redo, save and
+reopen reproduce it.  Pages with multiple draws, vector text or annotations
+are refused at eligibility with `pdf/scan_not_eligible`; every failure leaves
+the editor, history and bytes unchanged (no flattening, no silent fallback).
+
+`qw_pdf_view_edit_replace_draw_image8()` replaces one draw with opaque 8-bit
+DeviceGray/DeviceRGB samples through the PDF Edit image8 API: lossless
+unfiltered samples or a baseline JPEG (`encoding = 1`), which is explicitly
+lossy and refused with status -5 / `pdf/edit_lossy_not_allowed` unless
+`allow_lossy` is non-zero (the original image stays intact on refusal).
+It is the consumer of the PDF journal event 13 used by the Dart
+`replaceDrawImage8` binding.
