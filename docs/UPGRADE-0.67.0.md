@@ -91,7 +91,7 @@ close/free functions.
 
 ## Lifecycle and errors
 
-- Close every `QuirewiseDocument` (`qwv_close_document` / Dart `close()`); a
+- Close every document handle (`qwv_close` / Dart `close()`); a
   document must not be used after close. Cancel requests through the public
   operation API and release ownership-bearing results as documented.
 - The optional edit API requires an unencrypted PDF. Apply operations are
